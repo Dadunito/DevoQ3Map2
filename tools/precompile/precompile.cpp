@@ -519,9 +519,17 @@ static bool BakeOne( const MapEntry &m, bool live, const std::string &settings )
 struct Job {
 	int row;
 	MapEntry map;
+	bool high, low;		// which versions to bake
 };
 static std::vector<Job> g_jobs;
-static int g_modeChoice;		// 0 high, 1 low, 2 both
+
+/*
+Every map has two ticks of its own: High spec and Low spec (the list's second and
+third column). Click a cell to tick or untick it, or a column's header for the whole
+column; All ticks every map the way the High / Low / Both box says, None clears all.
+*/
+enum { COL_MAP, COL_HIGH, COL_LOW, COL_SOURCE, COL_STATUS };
+static std::vector<char> g_tickHigh, g_tickLow;
 
 static DWORD WINAPI Worker( LPVOID )
 {
@@ -529,8 +537,8 @@ static DWORD WINAPI Worker( LPVOID )
 	for ( const Job &job : g_jobs ) {
 		if ( g_cancel )
 			break;
-		const bool doHigh = g_modeChoice == 0 || g_modeChoice == 2;
-		const bool doLow = g_modeChoice == 1 || g_modeChoice == 2;
+		const bool doHigh = job.high;
+		const bool doLow = job.low;
 		bool ok = true;
 		if ( doHigh && !g_cancel ) {
 			PostText( WM_BAKE_ROW, job.row, "baking high spec..." );
@@ -635,19 +643,17 @@ static void SetBusy( bool busy )
 static void StartPrebake()
 {
 	g_jobs.clear();
-	const int n = ListView_GetItemCount( g_list );
-	for ( int i = 0; i < n; i++ )
-		if ( ListView_GetCheckState( g_list, i ) )
-			g_jobs.push_back( { i, g_maps[i] } );
+	for ( size_t i = 0; i < g_maps.size() && i < g_tickHigh.size(); i++ )
+		if ( g_tickHigh[i] || g_tickLow[i] )
+			g_jobs.push_back( { (int)i, g_maps[i], g_tickHigh[i] != 0, g_tickLow[i] != 0 } );
 	if ( g_jobs.empty() ) {
-		MessageBoxA( g_wnd, "Tick the maps you want to prebake first.", "Precompile Shaders", MB_OK | MB_ICONINFORMATION );
+		MessageBoxA( g_wnd, "Tick High spec or Low spec (or both) for the maps you want to prebake first.", "Precompile Shaders", MB_OK | MB_ICONINFORMATION );
 		return;
 	}
 	if ( !FileExists( g_compiler ) ) {
 		MessageBoxA( g_wnd, "mapcompiler.exe was not found next to this program.\nPut both in the game folder.", "Precompile Shaders", MB_OK | MB_ICONERROR );
 		return;
 	}
-	g_modeChoice = (int)SendMessageA( g_mode, CB_GETCURSEL, 0, 0 );
 	StopChecker();		// the check and a bake don't run side by side
 	g_cancel = 0;
 	SetBusy( true );
@@ -666,17 +672,36 @@ static void Layout( int w, int h )
 	MoveWindow( g_exit, w - 105, h - 44, 95, 30, TRUE );
 }
 
+// a map's two tick cells
+static void ShowTicks( int row )
+{
+	SetRow( row, COL_HIGH, g_tickHigh[row] ? "[X]" : "[  ]" );
+	SetRow( row, COL_LOW, g_tickLow[row] ? "[X]" : "[  ]" );
+}
+
+static void SetTicks( int row, bool high, bool low )
+{
+	if ( row < 0 || (size_t)row >= g_tickHigh.size() )
+		return;
+	g_tickHigh[row] = high;
+	g_tickLow[row] = low;
+	ShowTicks( row );
+}
+
 static void FillList()
 {
 	ListView_DeleteAllItems( g_list );
+	g_tickHigh.assign( g_maps.size(), 0 );
+	g_tickLow.assign( g_maps.size(), 0 );
 	for ( size_t i = 0; i < g_maps.size(); i++ ) {
 		LVITEMA it = {};
 		it.mask = LVIF_TEXT;
 		it.iItem = (int)i;
 		it.pszText = (LPSTR)g_maps[i].bsp.c_str();
 		ListView_InsertItem( g_list, &it );
-		SetRow( (int)i, 1, g_maps[i].source );
-		SetRow( (int)i, 2, StatusOf( g_maps[i] ) );
+		ShowTicks( (int)i );
+		SetRow( (int)i, COL_SOURCE, g_maps[i].source );
+		SetRow( (int)i, COL_STATUS, StatusOf( g_maps[i] ) );
 	}
 	char text[256];
 	snprintf( text, sizeof( text ), "%d maps found. Baked files go to %s\\EternalJK\\maps", (int)g_maps.size(), g_game.c_str() );
@@ -694,12 +719,13 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			return h;
 		};
 		g_list = make( WC_LISTVIEWA, "", LVS_REPORT | LVS_SHOWSELALWAYS | WS_BORDER, ID_LIST );
-		ListView_SetExtendedListViewStyle( g_list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES );
-		const char *cols[] = { "Map", "Found in", "Baked" };
-		const int widths[] = { 230, 150, 320 };
-		for ( int i = 0; i < 3; i++ ) {
+		ListView_SetExtendedListViewStyle( g_list, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES );
+		const char *cols[] = { "Map", "High spec", "Low spec", "Found in", "Baked" };
+		const int widths[] = { 220, 70, 70, 140, 300 };
+		for ( int i = 0; i < 5; i++ ) {
 			LVCOLUMNA c = {};
-			c.mask = LVCF_TEXT | LVCF_WIDTH;
+			c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
+			c.fmt = ( i == COL_HIGH || i == COL_LOW ) ? LVCFMT_CENTER : LVCFMT_LEFT;
 			c.pszText = (LPSTR)cols[i];
 			c.cx = widths[i];
 			ListView_InsertColumn( g_list, i, &c );
@@ -730,10 +756,17 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			return 0;
 		case ID_ALL:
 		case ID_NONE:
-			// "All" leaves rend2 maps out: the game wouldn't use their DevoGI lighting
-			for ( int i = 0; i < ListView_GetItemCount( g_list ); i++ )
-				ListView_SetCheckState( g_list, i, LOWORD( wp ) == ID_ALL && !g_maps[i].rend2 );
+		{
+			// "All" ticks every map as the High / Low / Both box says, leaving rend2 maps
+			// out (the game wouldn't use their DevoGI lighting); "None" clears everything
+			const int mode = (int)SendMessageA( g_mode, CB_GETCURSEL, 0, 0 );		// 0 high, 1 low, 2 both
+			const bool all = LOWORD( wp ) == ID_ALL;
+			for ( size_t i = 0; i < g_maps.size(); i++ ) {
+				const bool on = all && !g_maps[i].rend2;
+				SetTicks( (int)i, on && mode != 1, on && mode != 0 );
+			}
 			return 0;
+		}
 		case ID_EXIT:
 			if ( g_worker ) {	// "Stop": finish nothing more, end the bake that is running
 				InterlockedExchange( &g_cancel, 1 );
@@ -783,8 +816,46 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			DestroyMenu( menu );
 		}
 		return 0;
+	case WM_NOTIFY: {
+		const NMHDR *nh = (const NMHDR *)lp;
+		if ( nh->hwndFrom != g_list || g_worker )
+			break;		// (no changing the ticks while a bake runs)
+		if ( nh->code == NM_CLICK || nh->code == NM_DBLCLK ) {
+			// a click on a High spec or Low spec cell ticks or unticks it
+			LVHITTESTINFO hit = {};
+			hit.pt = ( (const NMITEMACTIVATE *)lp )->ptAction;
+			if ( ListView_SubItemHitTest( g_list, &hit ) >= 0 && hit.iItem >= 0 && (size_t)hit.iItem < g_tickHigh.size() ) {
+				if ( hit.iSubItem == COL_HIGH )
+					SetTicks( hit.iItem, !g_tickHigh[hit.iItem], g_tickLow[hit.iItem] != 0 );
+				else if ( hit.iSubItem == COL_LOW )
+					SetTicks( hit.iItem, g_tickHigh[hit.iItem] != 0, !g_tickLow[hit.iItem] );
+			}
+			return 0;
+		}
+		if ( nh->code == LVN_COLUMNCLICK ) {
+			// a click on the High spec or Low spec header: the whole column, on or off
+			// (rend2 maps stay as they are)
+			const int col = ( (const NMLISTVIEW *)lp )->iSubItem;
+			if ( col != COL_HIGH && col != COL_LOW )
+				return 0;
+			bool anyOff = false;
+			for ( size_t i = 0; i < g_maps.size(); i++ )
+				if ( !g_maps[i].rend2 && !( col == COL_HIGH ? g_tickHigh[i] : g_tickLow[i] ) )
+					anyOff = true;
+			for ( size_t i = 0; i < g_maps.size(); i++ ) {
+				if ( g_maps[i].rend2 )
+					continue;
+				if ( col == COL_HIGH )
+					SetTicks( (int)i, anyOff, g_tickLow[i] != 0 );
+				else
+					SetTicks( (int)i, g_tickHigh[i] != 0, anyOff );
+			}
+			return 0;
+		}
+		break;
+	}
 	case WM_BAKE_ROW:
-		SetRow( (int)wp, 2, (char *)lp );
+		SetRow( (int)wp, COL_STATUS, (char *)lp );
 		ListView_EnsureVisible( g_list, (int)wp, FALSE );
 		free( (void *)lp );
 		return 0;
@@ -804,7 +875,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 	case WM_CHECK_ROW:
 		if ( (size_t)wp < g_changed.size() ) {
 			g_changed[wp] = (int)lp;
-			SetRow( (int)wp, 2, StatusOf( g_maps[wp] ) + " - texture and shader change detected" );
+			SetRow( (int)wp, COL_STATUS, StatusOf( g_maps[wp] ) + " - texture and shader change detected" );
 		}
 		return 0;
 	case WM_CHECK_DONE: {
@@ -833,10 +904,11 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		SetWindowTextA( g_status, "Texture and shader change detected." );
 		const std::string text = "Texture and shader change detected. Rebake?\n" + list;
 		if ( MessageBoxA( wnd, text.c_str(), "Precompile Shaders", MB_YESNO | MB_ICONQUESTION ) == IDYES ) {
-			for ( int i = 0; i < ListView_GetItemCount( g_list ); i++ )
-				ListView_SetCheckState( g_list, i, (size_t)i < g_changed.size() && g_changed[i] != 0 );
-			// the versions that changed: high spec, low spec or both
-			SendMessageA( g_mode, CB_SETCURSEL, which == 1 ? 0 : which == 2 ? 1 : 2, 0 );
+			// tick just the versions that changed, map by map
+			for ( size_t i = 0; i < g_maps.size(); i++ ) {
+				const int c = i < g_changed.size() ? g_changed[i] : 0;
+				SetTicks( (int)i, ( c & 1 ) != 0, ( c & 2 ) != 0 );
+			}
 			StartPrebake();
 		}
 		return 0;
