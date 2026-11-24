@@ -5644,6 +5644,7 @@ assetsys_t* assetsys_create( void* memctx )
 
     strpool_config_t config = strpool_default_config;
     config.memctx = memctx;
+    config.ignore_case = 1;     /* DevoGI: file names are looked up ignoring case, like the game's file system */
     strpool_init( &sys->strpool, &config );
 
     sys->mounts_count = 0;
