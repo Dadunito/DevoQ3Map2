@@ -286,6 +286,7 @@ static const Setting kSettings[] = {
 	{ "r_devoGI_liveBounces",	"-livebounces",		"24" },
 	{ "r_devoGI_liveSky",		"-livesky",			"6" },
 	{ "r_devoGI_lampBoost",		"-lampboost",		"1.5" },
+	{ "r_devoGI_normalMaps",	"-normalmaps",		"1" },
 	{ "r_devoGI_aa",			"-aa",				"2.0" },
 	{ "r_devoGI_sheen",			"-sheen",			"0.12" },
 	{ "r_devoGI_intensity",		"-intensity",		"1.0" },
@@ -339,7 +340,9 @@ static std::string CompilerSettings( const std::map<std::string, std::string> &c
 // ---------------------------------------------------------------------------
 
 enum {
-	ID_LIST = 100, ID_MODE, ID_PREBAKE, ID_EXIT, ID_ALL, ID_NONE, ID_STATUS,
+	ID_LIST = 100, ID_MODE, ID_PREBAKE, ID_EXIT, ID_ALL, ID_NONE, ID_STATUS, ID_SETTINGS,
+	ID_SET_TRAY, ID_TRAY_OPEN, ID_TRAY_EXIT,
+	WM_TRAY = WM_APP + 50,		// the tray icon was clicked (lParam = the mouse message)
 	WM_BAKE_ROW = WM_APP + 1,	// wParam = row, lParam = new status text (heap, freed by the UI)
 	WM_BAKE_LINE,				// lParam = the compiler's latest output line (heap)
 	WM_BAKE_DONE,
@@ -348,7 +351,73 @@ enum {
 	WM_CHECK_DONE,
 };
 
-static HWND g_wnd, g_list, g_mode, g_prebake, g_exit, g_all, g_none, g_status;
+static HWND g_wnd, g_list, g_mode, g_prebake, g_exit, g_all, g_none, g_status, g_settings;
+
+/*
+Close to tray (Settings button): closing the window hides it in the notification
+area instead of quitting, so a long bake goes on out of the way. A click on the icon
+brings the window back; its menu has Open and Exit. Remembered in
+"Precompile Shaders.ini" next to the program.
+*/
+static bool g_closeToTray;
+static bool g_inTray;
+static bool g_quitting;
+static NOTIFYICONDATAA g_tray;
+
+static std::string SettingsFile()
+{
+	return ExeFolder() + "\\Precompile Shaders.ini";
+}
+
+static void LoadSettings()
+{
+	g_closeToTray = GetPrivateProfileIntA( "Settings", "CloseToTray", 0, SettingsFile().c_str() ) != 0;
+}
+
+static void SaveSettings()
+{
+	WritePrivateProfileStringA( "Settings", "CloseToTray", g_closeToTray ? "1" : "0", SettingsFile().c_str() );
+}
+
+static void TrayTip( const char *text )
+{
+	if ( !g_inTray )
+		return;
+	g_tray.uFlags = NIF_TIP;
+	snprintf( g_tray.szTip, sizeof( g_tray.szTip ), "Precompile Shaders - %s", text );
+	Shell_NotifyIconA( NIM_MODIFY, &g_tray );
+}
+
+static void ToTray()
+{
+	if ( g_inTray )
+		return;
+	memset( &g_tray, 0, sizeof( g_tray ) );
+	g_tray.cbSize = sizeof( g_tray );
+	g_tray.hWnd = g_wnd;
+	g_tray.uID = 1;
+	g_tray.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+	g_tray.uCallbackMessage = WM_TRAY;
+	g_tray.hIcon = (HICON)GetClassLongPtrA( g_wnd, GCLP_HICONSM );
+	if ( !g_tray.hIcon )
+		g_tray.hIcon = (HICON)GetClassLongPtrA( g_wnd, GCLP_HICON );
+	snprintf( g_tray.szTip, sizeof( g_tray.szTip ), "Precompile Shaders" );
+	if ( Shell_NotifyIconA( NIM_ADD, &g_tray ) ) {
+		g_inTray = true;
+		ShowWindow( g_wnd, SW_HIDE );
+	}
+}
+
+static void FromTray()
+{
+	if ( g_inTray ) {
+		Shell_NotifyIconA( NIM_DELETE, &g_tray );
+		g_inTray = false;
+	}
+	ShowWindow( g_wnd, SW_SHOW );
+	ShowWindow( g_wnd, SW_RESTORE );
+	SetForegroundWindow( g_wnd );
+}
 static std::string g_game, g_compiler;
 static std::vector<MapEntry> g_maps;
 static HANDLE g_worker;
@@ -592,6 +661,7 @@ static void Layout( int w, int h )
 	MoveWindow( g_all, 10, h - 44, 80, 30, TRUE );
 	MoveWindow( g_none, 95, h - 44, 80, 30, TRUE );
 	MoveWindow( g_mode, 190, h - 40, 130, 200, TRUE );
+	MoveWindow( g_settings, w - 315, h - 44, 95, 30, TRUE );
 	MoveWindow( g_prebake, w - 210, h - 44, 95, 30, TRUE );
 	MoveWindow( g_exit, w - 105, h - 44, 95, 30, TRUE );
 }
@@ -641,6 +711,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		for ( const char *s : { "High spec", "Low spec", "Both" } )
 			SendMessageA( g_mode, CB_ADDSTRING, 0, (LPARAM)s );
 		SendMessageA( g_mode, CB_SETCURSEL, 2, 0 );
+		g_settings = make( "BUTTON", "Settings", BS_PUSHBUTTON, ID_SETTINGS );
 		g_prebake = make( "BUTTON", "Prebake", BS_DEFPUSHBUTTON, ID_PREBAKE );
 		g_exit = make( "BUTTON", "Exit", BS_PUSHBUTTON, ID_EXIT );
 		return 0;
@@ -670,11 +741,48 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 					TerminateProcess( g_child, 1 );
 				return 0;
 			}
+			g_quitting = true;
 			StopChecker();
 			DestroyWindow( wnd );
 			return 0;
+		case ID_SETTINGS: {
+			HMENU menu = CreatePopupMenu();
+			AppendMenuA( menu, MF_STRING | ( g_closeToTray ? MF_CHECKED : MF_UNCHECKED ), ID_SET_TRAY,
+				"Close to tray (closing the window keeps it running in the notification area)" );
+			RECT r;
+			GetWindowRect( g_settings, &r );
+			const int pick = TrackPopupMenu( menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN, r.left, r.top, 0, wnd, NULL );
+			DestroyMenu( menu );
+			if ( pick == ID_SET_TRAY ) {
+				g_closeToTray = !g_closeToTray;
+				SaveSettings();
+			}
+			return 0;
+		}
+		case ID_TRAY_OPEN:
+			FromTray();
+			return 0;
+		case ID_TRAY_EXIT:
+			FromTray();
+			g_quitting = true;
+			PostMessageA( wnd, WM_CLOSE, 0, 0 );
+			return 0;
 		}
 		break;
+	case WM_TRAY:
+		if ( lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK ) {
+			FromTray();
+		} else if ( lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU ) {
+			HMENU menu = CreatePopupMenu();
+			AppendMenuA( menu, MF_STRING, ID_TRAY_OPEN, "Open" );
+			AppendMenuA( menu, MF_STRING, ID_TRAY_EXIT, g_worker ? "Stop the bake and exit" : "Exit" );
+			POINT pt;
+			GetCursorPos( &pt );
+			SetForegroundWindow( wnd );		// so the menu closes when clicking elsewhere
+			TrackPopupMenu( menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, wnd, NULL );
+			DestroyMenu( menu );
+		}
+		return 0;
 	case WM_BAKE_ROW:
 		SetRow( (int)wp, 2, (char *)lp );
 		ListView_EnsureVisible( g_list, (int)wp, FALSE );
@@ -682,6 +790,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		return 0;
 	case WM_BAKE_LINE:
 		SetWindowTextA( g_status, (char *)lp );
+		TrayTip( (char *)lp );
 		free( (void *)lp );
 		return 0;
 	case WM_CHECK_PROGRESS: {
@@ -738,12 +847,26 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		g_worker = NULL;
 		SetBusy( false );
 		SetWindowTextA( g_status, g_cancel ? "Stopped." : "Done. Start the game - the maps load with their new lighting right away." );
+		if ( g_inTray ) {	// tell it from the tray
+			g_tray.uFlags = NIF_INFO | NIF_TIP;
+			snprintf( g_tray.szTip, sizeof( g_tray.szTip ), "Precompile Shaders - %s", g_cancel ? "stopped" : "done" );
+			snprintf( g_tray.szInfoTitle, sizeof( g_tray.szInfoTitle ), "Precompile Shaders" );
+			snprintf( g_tray.szInfo, sizeof( g_tray.szInfo ), "%s", g_cancel ? "The bake was stopped." : "Prebake done. The maps load with their new lighting right away." );
+			g_tray.dwInfoFlags = NIIF_INFO;
+			Shell_NotifyIconA( NIM_MODIFY, &g_tray );
+		}
 		return 0;
 	case WM_CLOSE:
+		if ( g_closeToTray && !g_quitting ) {
+			ToTray();		// keeps running (and baking) in the notification area
+			return 0;
+		}
 		StopChecker();
 		if ( g_worker ) {
-			if ( MessageBoxA( wnd, "A bake is still running. Stop it and exit?", "Precompile Shaders", MB_YESNO | MB_ICONQUESTION ) != IDYES )
+			if ( MessageBoxA( wnd, "A bake is still running. Stop it and exit?", "Precompile Shaders", MB_YESNO | MB_ICONQUESTION ) != IDYES ) {
+				g_quitting = false;
 				return 0;
+			}
 			InterlockedExchange( &g_cancel, 1 );
 			if ( g_child )
 				TerminateProcess( g_child, 1 );
@@ -752,6 +875,10 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		DestroyWindow( wnd );
 		return 0;
 	case WM_DESTROY:
+		if ( g_inTray ) {
+			Shell_NotifyIconA( NIM_DELETE, &g_tray );
+			g_inTray = false;
+		}
 		PostQuitMessage( 0 );
 		return 0;
 	}
@@ -768,6 +895,7 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE, LPSTR, int show )
 	if ( __argc > 1 )
 		g_game = __argv[1];
 	g_compiler = ExeFolder() + "\\mapcompiler.exe";
+	LoadSettings();
 	if ( !FileExists( g_game + "\\base\\assets0.pk3" ) ) {
 		MessageBoxA( NULL, "Put Precompile Shaders (and mapcompiler.exe) in the game folder,\n"
 			"next to eternaljk.x86_64.exe and the base folder.", "Precompile Shaders", MB_OK | MB_ICONINFORMATION );
