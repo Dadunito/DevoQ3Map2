@@ -89,6 +89,11 @@ static void DevoGI_FreeImage( uint8_t *rgba ){
 	free( rgba );
 }
 
+// the size of a game file, found the way the game finds it (-1: there is none)
+static long long DevoGI_FileSize( const char *path ){
+	return g_vfs.size( path );
+}
+
 
 
 /*
@@ -379,6 +384,7 @@ int DevoGIMain( int argc, char **argv ){
 	dgSettings settings;
 	char outPath[ 1024 ] = "";
 	int maxScale = 16;	// the game also limits this by its GPU's texture size (128 * scale per page)
+	bool checkOnly = false;	// -check: only tell whether the existing file still fits
 
 	// main() passes every argument; ours are the ones between "-devogi" and the map
 	int i = 1;
@@ -424,6 +430,7 @@ int DevoGIMain( int argc, char **argv ){
 		else if ( !Q_stricmp( a, "-gpudirect" ) ) DG_SetGpuDirect( true );
 		else if ( !Q_stricmp( a, "-maxscale" ) ) maxScale = atoi( next() );
 		else if ( !Q_stricmp( a, "-out" ) ) strcpy( outPath, ExpandArg( next() ) );
+		else if ( !Q_stricmp( a, "-check" ) ) checkOnly = true;
 		else Sys_FPrintf( SYS_WRN, "WARNING: DevoGI: unknown option \"%s\"\n", a );
 	}
 
@@ -465,7 +472,8 @@ int DevoGIMain( int argc, char **argv ){
 				settings.scale, settings.rays, settings.bounces, settings.aa, settings.sheen, settings.exposure, settings.glow, settings.relight );
 
 	static const dgHost host = {
-		DevoGI_Print, DevoGI_Milliseconds, DevoGI_LoadImage, DevoGI_FreeImage, DevoGI_ShaderText, DevoGI_Progress
+		DevoGI_Print, DevoGI_Milliseconds, DevoGI_LoadImage, DevoGI_FreeImage, DevoGI_ShaderText, DevoGI_Progress,
+		DevoGI_FileSize
 	};
 	DG_SetHost( &host );
 	DevoGI_LoadShaderScripts();
@@ -475,6 +483,66 @@ int DevoGIMain( int argc, char **argv ){
 	const int scale = DG_ChooseScale( settings, maxScale );
 	if ( scale != settings.scale ) {
 		Sys_Printf( "DevoGI: scale %d is used (1 to 16, limited by -maxscale)\n", scale );
+	}
+
+	/*
+	-check: no bake, only a look at the existing file. Prints one line
+	"DevoGI check: <state>" and exits with 0 ok (fits, nothing changed), 2 changed
+	(fits the map and settings, but textures or shaders were replaced since), 3 out of
+	date (other map version or settings: it would bake again anyway), 4 missing.
+	Reads just the header and the materials section, not the whole file.
+	*/
+	if ( checkOnly ) {
+		int state = 4;
+		FILE *cf = fopen( outPath, "rb" );
+		if ( cf ) {
+			std::vector<uint8_t> head( DG_CacheHeaderSize() );
+			state = 3;
+			const uint64_t bspHash = DG_BspHash( bsp.data() ), settingsHash = DG_SettingsHash( settings, scale );
+			bool fits = false, settingsDiffer = false;
+			if ( fread( head.data(), 1, head.size(), cf ) == head.size() ) {
+				fits = DG_CacheHeaderMatches( head.data(), head.size(), bspHash, settingsHash );
+				if ( !fits ) {
+					// the same map and file version, other settings key: changed settings,
+					// or a bake from before textures were tracked whose shaders changed
+					DG_SetAcceptAnySettings( true );
+					fits = settingsDiffer = DG_CacheHeaderMatches( head.data(), head.size(), bspHash, settingsHash );
+					DG_SetAcceptAnySettings( false );
+				}
+			}
+			if ( fits ) {
+				state = settingsDiffer ? 3 : 0;
+				bool hasMaterials = false;
+				const size_t at = DG_CacheSectionsOffset( head.data(), head.size() );
+				// the sections: tag, size, data - "MATS" comes first in files that have it
+				if ( at && _fseeki64( cf, (long long)at, SEEK_SET ) == 0 ) {
+					char tag[4];
+					int32_t size = 0;
+					while ( fread( tag, 1, 4, cf ) == 4 && fread( &size, 1, 4, cf ) == 4 && size >= 0 ) {
+						if ( !memcmp( tag, "MATS", 4 ) ) {
+							hasMaterials = true;
+							std::vector<uint8_t> mats( (size_t)size );
+							if ( !settingsDiffer && fread( mats.data(), 1, mats.size(), cf ) == mats.size()
+								&& DG_MaterialsChanged( mats.data(), mats.size() ) ) {
+								state = 2;
+							}
+							break;
+						}
+						if ( _fseeki64( cf, size, SEEK_CUR ) != 0 ) {
+							break;
+						}
+					}
+				}
+				// a bake from before textures were tracked: its key held the shader texts
+				if ( settingsDiffer && !hasMaterials ) {
+					state = 2;
+				}
+			}
+			fclose( cf );
+		}
+		static const char *names[] = { "ok", "", "changed", "outdated", "missing" };
+		Sys_Printf( "DevoGI check: %s\n", names[ state ] );
+		exit( state );
 	}
 
 	dgResult result;

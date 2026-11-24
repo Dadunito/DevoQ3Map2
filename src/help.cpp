@@ -428,6 +428,7 @@ void HelpDevoGI()
         {"-gpudirect", "Trace the direct light on the graphics card too. Same result; faster only on a strong dedicated GPU (on integrated graphics the CPU is quicker)"},
         {"-maxscale <N>", "Largest scale allowed (the game also limits it by its GPU, 8 on current GPUs)"},
         {"-out <file>", "Where to write the .devogi file (default: next to the BSP)"},
+        {"-check", "No bake: tell whether the existing .devogi file still fits (exit code 0 ok, 2 textures or shaders changed since, 3 settings changed, 4 missing)"},
     };
     HelpOptions("DevoGI Stage", 0, 100, devogi, sizeof(devogi)/sizeof(struct HelpOption));
 }

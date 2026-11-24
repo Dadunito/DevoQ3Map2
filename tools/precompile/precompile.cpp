@@ -90,12 +90,17 @@ static std::vector<std::string> ZipNames( const std::string &path )
 	FILE *f = fopen( path.c_str(), "rb" );
 	if ( !f )
 		return names;
-	fseek( f, 0, SEEK_END );
-	const long size = ftell( f );
+	// 64-bit positions: texture packs are often bigger than 2 GB
+	_fseeki64( f, 0, SEEK_END );
+	const long long size = _ftelli64( f );
+	if ( size < 22 ) {
+		fclose( f );
+		return names;
+	}
 	// the end record sits in the last 22 bytes, plus up to 64k of zip comment
-	const long tail = std::min( size, 65536L + 22L );
+	const long tail = (long)std::min( size, 65536LL + 22LL );
 	std::vector<unsigned char> buf( tail );
-	fseek( f, size - tail, SEEK_SET );
+	_fseeki64( f, size - tail, SEEK_SET );
 	if ( fread( buf.data(), 1, tail, f ) != (size_t)tail ) {
 		fclose( f );
 		return names;
@@ -113,12 +118,29 @@ static std::vector<std::string> ZipNames( const std::string &path )
 	}
 	auto u16 = []( const unsigned char *p ) { return (unsigned)( p[0] | ( p[1] << 8 ) ); };
 	auto u32 = []( const unsigned char *p ) { return (unsigned)( p[0] | ( p[1] << 8 ) | ( p[2] << 16 ) | ( (unsigned)p[3] << 24 ) ); };
-	const unsigned count = u16( &buf[end + 10] );
-	const unsigned dirSize = u32( &buf[end + 12] );
-	const unsigned dirOffset = u32( &buf[end + 16] );
+	auto u64 = [&]( const unsigned char *p ) { return (unsigned long long)u32( p ) | ( (unsigned long long)u32( p + 4 ) << 32 ); };
+	unsigned long long count = u16( &buf[end + 10] );
+	unsigned long long dirSize = u32( &buf[end + 12] );
+	unsigned long long dirOffset = u32( &buf[end + 16] );
+	// zip64 (over 4 GB or 65535 files): the real numbers sit in the zip64 end record,
+	// which the locator right before the end record points to
+	if ( ( count == 0xffff || dirSize == 0xffffffffu || dirOffset == 0xffffffffu ) && end >= 20
+		&& u32( &buf[end - 20] ) == 0x07064b50 ) {
+		unsigned char rec[56];
+		_fseeki64( f, (long long)u64( &buf[end - 12] ), SEEK_SET );
+		if ( fread( rec, 1, sizeof( rec ), f ) == sizeof( rec ) && u32( rec ) == 0x06064b50 ) {
+			count = u64( rec + 32 );
+			dirSize = u64( rec + 40 );
+			dirOffset = u64( rec + 48 );
+		}
+	}
+	if ( dirSize > 256ull * 1024 * 1024 || dirOffset + dirSize > (unsigned long long)size ) {
+		fclose( f );
+		return names;		// not a zip we understand: skip it rather than fail
+	}
 
-	std::vector<unsigned char> dir( dirSize );
-	fseek( f, (long)dirOffset, SEEK_SET );
+	std::vector<unsigned char> dir( (size_t)dirSize );
+	_fseeki64( f, (long long)dirOffset, SEEK_SET );
 	if ( fread( dir.data(), 1, dirSize, f ) != dirSize ) {
 		fclose( f );
 		return names;
@@ -126,7 +148,7 @@ static std::vector<std::string> ZipNames( const std::string &path )
 	fclose( f );
 
 	size_t p = 0;
-	for ( unsigned i = 0; i < count && p + 46 <= dir.size(); i++ ) {
+	for ( unsigned long long i = 0; i < count && p + 46 <= dir.size(); i++ ) {
 		if ( u32( &dir[p] ) != 0x02014b50 )
 			break;
 		const unsigned nameLen = u16( &dir[p + 28] ), extraLen = u16( &dir[p + 30] ), commentLen = u16( &dir[p + 32] );
@@ -149,18 +171,18 @@ static std::vector<std::string> g_allFiles;
 
 /*
 rend2 keeps a map's own lighting next to it, in maps/<map name>/ (just the name,
-no mp/): HDR lightmaps (lm_0000.hdr), the light grid and vertex light (.raw), and
-reflection probes in cubemaps/<map name>/. The game's renderer checks the same.
+no mp/): HDR lightmaps (lm_0000.hdr), the light grid and vertex light (.raw). The
+game's renderer checks the same.
 */
 static bool IsRend2( const std::string &bsp )
 {
 	std::string name = Lower( bsp.substr( 0, bsp.size() - 4 ) );
 	name = name.substr( name.find_last_of( '/' ) + 1 );
-	const std::string dir = "maps/" + name + "/", probes = "cubemaps/" + name + "/";
+	const std::string dir = "maps/" + name + "/";
+	// reflection probes alone (cubemaps/<map name>/) don't count: PBR texture packs add
+	// them for the original maps, whose lighting is still the old one
 	for ( const std::string &f : g_allFiles ) {
 		if ( f.compare( 0, dir.size(), dir ) == 0 && ( EndsWith( f, ".hdr" ) || EndsWith( f, ".raw" ) ) )
-			return true;
-		if ( f.compare( 0, probes.size(), probes ) == 0 )
 			return true;
 	}
 	return false;
@@ -191,24 +213,48 @@ static void FindLooseMaps( const std::string &root, const std::string &rel, std:
 	FindClose( h );
 }
 
+/*
+The pk3 files of a folder in the order the game reads them: alphabetical, ignoring
+case (the engine's FS_PathCmp), each one overriding the ones before it. That is why
+texture packs are named zzz_something.pk3.
+*/
+static std::vector<std::string> SortedPaks( const std::string &dir )
+{
+	std::vector<std::string> paks;
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA( ( dir + "\\*.pk3" ).c_str(), &fd );
+	if ( h != INVALID_HANDLE_VALUE ) {
+		do {
+			if ( !( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) )
+				paks.push_back( fd.cFileName );
+		} while ( FindNextFileA( h, &fd ) );
+		FindClose( h );
+	}
+	std::sort( paks.begin(), paks.end(), []( const std::string &a, const std::string &b ) {
+		for ( size_t i = 0;; i++ ) {
+			int ca = i < a.size() ? (unsigned char)a[i] : 0, cb = i < b.size() ? (unsigned char)b[i] : 0;
+			if ( ca >= 'a' && ca <= 'z' ) ca -= 'a' - 'A';
+			if ( cb >= 'a' && cb <= 'z' ) cb -= 'a' - 'A';
+			if ( ca != cb ) return ca < cb;
+			if ( !ca ) return false;
+		}
+	} );
+	return paks;
+}
+
 // every map in base/ and EternalJK/, pk3s and loose files; later folders win, like in the game
 static std::vector<MapEntry> FindMaps( const std::string &game )
 {
 	std::map<std::string, MapEntry> found;
 	for ( const char *folder : { "base", "EternalJK" } ) {
 		const std::string dir = game + "\\" + folder;
-		WIN32_FIND_DATAA fd;
-		HANDLE h = FindFirstFileA( ( dir + "\\*.pk3" ).c_str(), &fd );
-		if ( h != INVALID_HANDLE_VALUE ) {
-			do {
-				for ( const std::string &n : ZipNames( dir + "\\" + fd.cFileName ) ) {
-					const std::string l = Lower( n );
-					g_allFiles.push_back( l );
-					if ( l.compare( 0, 5, "maps/" ) == 0 && EndsWith( l, ".bsp" ) )
-						found[l] = { n, fd.cFileName };
-				}
-			} while ( FindNextFileA( h, &fd ) );
-			FindClose( h );
+		for ( const std::string &pk3 : SortedPaks( dir ) ) {
+			for ( const std::string &n : ZipNames( dir + "\\" + pk3 ) ) {
+				const std::string l = Lower( n );
+				g_allFiles.push_back( l );
+				if ( l.compare( 0, 5, "maps/" ) == 0 && EndsWith( l, ".bsp" ) )
+					found[l] = { n, pk3 };
+			}
 		}
 		FindLooseMaps( dir, "maps", found, std::string( folder ) + " folder" );
 		FindLooseMaps( dir, "cubemaps", found, "" );	// only notes the files, for the rend2 check
@@ -297,6 +343,9 @@ enum {
 	WM_BAKE_ROW = WM_APP + 1,	// wParam = row, lParam = new status text (heap, freed by the UI)
 	WM_BAKE_LINE,				// lParam = the compiler's latest output line (heap)
 	WM_BAKE_DONE,
+	WM_CHECK_ROW,				// wParam = row, lParam = 1 high spec changed | 2 low spec changed
+	WM_CHECK_PROGRESS,			// wParam = maps checked, lParam = maps to check
+	WM_CHECK_DONE,
 };
 
 static HWND g_wnd, g_list, g_mode, g_prebake, g_exit, g_all, g_none, g_status;
@@ -428,6 +477,83 @@ static DWORD WINAPI Worker( LPVOID )
 	return 0;
 }
 
+/*
+The texture and shader check. A texture pack added after a map was baked (a
+zzz_something.pk3 in base) changes what the map looks like, but not its bake: the
+compiler's -check tells, from the bake's list of textures and shaders, without baking.
+Runs once in the background when the window opens; at the end it offers to rebake
+the maps that changed.
+*/
+static HANDLE g_checker;
+static HANDLE g_checkChild;
+static volatile LONG g_checkCancel;
+static std::vector<int> g_changed;		// per row: 1 high spec changed, 2 low spec changed
+
+// 0 ok, 2 changed, 3 out of date, 4 missing (see the compiler's -check), -1 failed
+static int CheckOne( const MapEntry &m, bool live, const std::string &settings )
+{
+	std::string cmd = "\"" + g_compiler + "\" -game ja -fs_basepath \"" + g_game + "\" -fs_game EternalJK -devogi"
+		+ ( live ? " -live" : "" ) + settings + " -check -out \"" + OutputName( m, live ) + "\" " + m.bsp;
+	STARTUPINFOA si = {};
+	si.cb = sizeof( si );
+	SECURITY_ATTRIBUTES sa = { sizeof( sa ), NULL, TRUE };
+	HANDLE nul = CreateFileA( "NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL );
+	si.dwFlags = STARTF_USESTDHANDLES;
+	si.hStdOutput = si.hStdError = nul;
+	si.hStdInput = GetStdHandle( STD_INPUT_HANDLE );
+	PROCESS_INFORMATION pi = {};
+	std::vector<char> cmdLine( cmd.begin(), cmd.end() );
+	cmdLine.push_back( 0 );
+	const BOOL started = CreateProcessA( NULL, cmdLine.data(), NULL, NULL, TRUE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+		NULL, g_game.c_str(), &si, &pi );
+	if ( nul != INVALID_HANDLE_VALUE )
+		CloseHandle( nul );
+	if ( !started )
+		return -1;
+	g_checkChild = pi.hProcess;
+	WaitForSingleObject( pi.hProcess, INFINITE );
+	DWORD code = 1;
+	GetExitCodeProcess( pi.hProcess, &code );
+	g_checkChild = NULL;
+	CloseHandle( pi.hProcess );
+	CloseHandle( pi.hThread );
+	return (int)code;
+}
+
+static DWORD WINAPI Checker( LPVOID )
+{
+	const std::string settings = CompilerSettings( ReadConfig( g_game + "\\EternalJK\\eternaljk.cfg" ) );
+	std::vector<int> rows;
+	for ( size_t i = 0; i < g_maps.size(); i++ )
+		if ( !g_maps[i].rend2 && ( FileExists( OutputName( g_maps[i], true ) ) || FileExists( OutputName( g_maps[i], false ) ) ) )
+			rows.push_back( (int)i );
+	for ( size_t k = 0; k < rows.size() && !g_checkCancel; k++ ) {
+		PostMessageA( g_wnd, WM_CHECK_PROGRESS, k, rows.size() );
+		const MapEntry &m = g_maps[rows[k]];
+		int changed = 0;
+		if ( FileExists( OutputName( m, true ) ) && CheckOne( m, true, settings ) == 2 )
+			changed |= 1;
+		if ( !g_checkCancel && FileExists( OutputName( m, false ) ) && CheckOne( m, false, settings ) == 2 )
+			changed |= 2;
+		if ( changed )
+			PostMessageA( g_wnd, WM_CHECK_ROW, rows[k], changed );
+	}
+	PostMessageA( g_wnd, WM_CHECK_DONE, 0, 0 );
+	return 0;
+}
+
+static void StopChecker()
+{
+	if ( !g_checker )
+		return;
+	InterlockedExchange( &g_checkCancel, 1 );
+	if ( g_checkChild )
+		TerminateProcess( g_checkChild, 1 );
+	WaitForSingleObject( g_checker, 5000 );
+	CloseHandle( g_checker );
+	g_checker = NULL;
+}
+
 static void SetBusy( bool busy )
 {
 	EnableWindow( g_prebake, !busy );
@@ -453,6 +579,7 @@ static void StartPrebake()
 		return;
 	}
 	g_modeChoice = (int)SendMessageA( g_mode, CB_GETCURSEL, 0, 0 );
+	StopChecker();		// the check and a bake don't run side by side
 	g_cancel = 0;
 	SetBusy( true );
 	g_worker = CreateThread( NULL, 0, Worker, NULL, 0, NULL );
@@ -543,6 +670,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 					TerminateProcess( g_child, 1 );
 				return 0;
 			}
+			StopChecker();
 			DestroyWindow( wnd );
 			return 0;
 		}
@@ -556,6 +684,54 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		SetWindowTextA( g_status, (char *)lp );
 		free( (void *)lp );
 		return 0;
+	case WM_CHECK_PROGRESS: {
+		if ( g_worker )
+			return 0;
+		char text[128];
+		snprintf( text, sizeof( text ), "Checking baked maps for texture and shader changes... %d of %d", (int)wp + 1, (int)lp );
+		SetWindowTextA( g_status, text );
+		return 0;
+	}
+	case WM_CHECK_ROW:
+		if ( (size_t)wp < g_changed.size() ) {
+			g_changed[wp] = (int)lp;
+			SetRow( (int)wp, 2, StatusOf( g_maps[wp] ) + " - texture and shader change detected" );
+		}
+		return 0;
+	case WM_CHECK_DONE: {
+		if ( g_checker ) {
+			WaitForSingleObject( g_checker, INFINITE );
+			CloseHandle( g_checker );
+			g_checker = NULL;
+		}
+		if ( g_worker || g_checkCancel )
+			return 0;
+		std::string list;
+		int count = 0, which = 0;
+		for ( size_t i = 0; i < g_changed.size(); i++ ) {
+			if ( !g_changed[i] )
+				continue;
+			which |= g_changed[i];
+			if ( count++ < 12 )
+				list += "\n" + g_maps[i].bsp;
+		}
+		if ( !count ) {
+			SetWindowTextA( g_status, "The baked maps are up to date with their textures and shaders." );
+			return 0;
+		}
+		if ( count > 12 )
+			list += "\n...";
+		SetWindowTextA( g_status, "Texture and shader change detected." );
+		const std::string text = "Texture and shader change detected. Rebake?\n" + list;
+		if ( MessageBoxA( wnd, text.c_str(), "Precompile Shaders", MB_YESNO | MB_ICONQUESTION ) == IDYES ) {
+			for ( int i = 0; i < ListView_GetItemCount( g_list ); i++ )
+				ListView_SetCheckState( g_list, i, (size_t)i < g_changed.size() && g_changed[i] != 0 );
+			// the versions that changed: high spec, low spec or both
+			SendMessageA( g_mode, CB_SETCURSEL, which == 1 ? 0 : which == 2 ? 1 : 2, 0 );
+			StartPrebake();
+		}
+		return 0;
+	}
 	case WM_BAKE_DONE:
 		WaitForSingleObject( g_worker, INFINITE );
 		CloseHandle( g_worker );
@@ -564,6 +740,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		SetWindowTextA( g_status, g_cancel ? "Stopped." : "Done. Start the game - the maps load with their new lighting right away." );
 		return 0;
 	case WM_CLOSE:
+		StopChecker();
 		if ( g_worker ) {
 			if ( MessageBoxA( wnd, "A bake is still running. Stop it and exit?", "Precompile Shaders", MB_YESNO | MB_ICONQUESTION ) != IDYES )
 				return 0;
@@ -612,6 +789,9 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE, LPSTR, int show )
 		CW_USEDEFAULT, CW_USEDEFAULT, 720, 560, NULL, NULL, inst, NULL );
 	FillList();
 	ShowWindow( g_wnd, show );
+	g_changed.assign( g_maps.size(), 0 );
+	if ( FileExists( g_compiler ) )
+		g_checker = CreateThread( NULL, 0, Checker, NULL, 0, NULL );
 
 	MSG m;
 	while ( GetMessageA( &m, NULL, 0, 0 ) > 0 ) {

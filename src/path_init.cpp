@@ -34,6 +34,8 @@
 /* dependencies */
 #include "q3map2.h"
 #include <string>
+#include <vector>
+#include <algorithm>
 #include "filematch.h"
 #include <cstring>
 #include "tinyformat.h"
@@ -333,6 +335,7 @@ static void mountDirectory(const char *path)
 
 	g_vfs.mount(path);
 
+	std::vector<std::string> paks;
 	DIR *dir = opendir(path);
 	if (dir != NULL) {
 		while (true)
@@ -358,22 +361,39 @@ static void mountDirectory(const char *path)
 				continue;
 			}
 
-			char *dirlist = strdup(name);
-			char *ext = strrchr(dirlist, '.');
-
-			if (ext && (!Q_stricmp(ext, ".pk3dir") || !Q_stricmp(ext, ".dpkdir"))) {
-				auto pakDirPath = tfm::format("%s/%s", path, name);
-				Sys_Printf("VFS Init: %s\n", pakDirPath.c_str());
-				g_vfs.mount(pakDirPath);
+			const char *ext = strrchr(name, '.');
+			if (ext && (!Q_stricmp(ext, ".pk3dir") || !Q_stricmp(ext, ".dpkdir")
+				|| !Q_stricmp(ext, ".pk3") || !Q_stricmp(ext, ".dpk"))) {
+				paks.push_back(name);
 			}
-			else if (ext && (!Q_stricmp(ext, ".pk3") || !Q_stricmp(ext, ".dpk"))) {
-				auto pakPath = tfm::format("%s/%s", path, dirlist);
-				g_vfs.mount(pakPath);
-			}
-
-			free(dirlist);
 		}
 		closedir(dir);
+	}
+
+	/*
+	Like the game: the pk3s of a folder in alphabetical order, ignoring case (the
+	engine's FS_PathCmp), each one overriding the ones before it - so a texture pack
+	named zzz_something.pk3 replaces the original textures and shaders. The folder
+	listing itself comes in no guaranteed order, so it is sorted here; the virtual file
+	system lets the last mounted source win.
+	*/
+	std::sort(paks.begin(), paks.end(), [](const std::string &a, const std::string &b) {
+		for (size_t i = 0;; i++) {
+			int ca = i < a.size() ? (unsigned char)a[i] : 0, cb = i < b.size() ? (unsigned char)b[i] : 0;
+			if (ca >= 'a' && ca <= 'z') ca -= 'a' - 'A';
+			if (cb >= 'a' && cb <= 'z') cb -= 'a' - 'A';
+			if (ca == '\\' || ca == ':') ca = '/';
+			if (cb == '\\' || cb == ':') cb = '/';
+			if (ca != cb) return ca < cb;
+			if (!ca) return false;
+		}
+	});
+	for (const std::string &name : paks) {
+		const auto pakPath = tfm::format("%s/%s", path, name);
+		const char *ext = strrchr(name.c_str(), '.');
+		if (!Q_stricmp(ext, ".pk3dir") || !Q_stricmp(ext, ".dpkdir"))
+			Sys_Printf("VFS Init: %s\n", pakPath.c_str());
+		g_vfs.mount(pakPath);
 	}
 }
 

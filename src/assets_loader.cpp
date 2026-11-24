@@ -84,6 +84,16 @@ bool AssetsLoader::exists(const std::string& filePath) const
 	return error == ASSETSYS_SUCCESS;
 }
 
+long long AssetsLoader::size(const std::string& filePath) const
+{
+	assetsys_file_t file;
+	std::string copy = "//" + filePath;
+	replaceAll(copy, "\\", "/");
+	if (assetsys_file(assets, copy.c_str(), &file) != ASSETSYS_SUCCESS)
+		return -1;
+	return assetsys_file_size(assets, file);
+}
+
 int AssetsLoader::refCount(const std::string& filePath) const
 {
 	return assetsys_file_ref_count(assets, ("//" + filePath).c_str());
