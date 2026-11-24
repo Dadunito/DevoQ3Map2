@@ -411,6 +411,7 @@ int DevoGIMain( int argc, char **argv ){
 		else if ( !Q_stricmp( a, "-livesky" ) ) settings.liveSky = atof( next() );
 		else if ( !Q_stricmp( a, "-lampboost" ) ) settings.lampBoost = atof( next() );
 		else if ( !Q_stricmp( a, "-normalmaps" ) ) settings.normalMaps = atof( next() );
+		else if ( !Q_stricmp( a, "-modellightmaps" ) ) settings.modelLightmaps = atoi( next() );
 		else if ( !Q_stricmp( a, "-live" ) ) settings.liveOnly = 1;
 		else if ( !Q_stricmp( a, "-sunbounceblur" ) ) settings.sunBounceBlur = atof( next() );
 		else if ( !Q_stricmp( a, "-aa" ) ) settings.aa = atof( next() );
@@ -478,6 +479,15 @@ int DevoGIMain( int argc, char **argv ){
 	};
 	DG_SetHost( &host );
 	DevoGI_LoadShaderScripts();
+
+	/* lightmaps for models: the same copy of the map the game makes when it loads it
+	   (DG_ConvertModels), so the bake fits the game's surfaces; the file stays as it is */
+	if ( settings.modelLightmaps ) {
+		std::vector<uint8_t> converted;
+		if ( DG_ConvertModels( bsp.data(), bsp.size(), converted ) ) {
+			bsp.swap( converted );
+		}
+	}
 
 	/* the same steps the game takes on a map's first load */
 	DG_ExtractLights( mapName.c_str(), bsp.data(), settings );
