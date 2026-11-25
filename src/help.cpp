@@ -410,6 +410,7 @@ void HelpDevoGI()
         {"-lampboost <f>", "How much brighter than the original map the light sources are (default 1.5, 1 = the same); their reach grows with it. Match the game's r_devoGI_lampBoost"},
         {"-normalmaps <f>", "How strongly normal maps (.mtr normalMap, or a texture's _n / _nh twin) shape the baked light (default 1, 0 = not at all). Match the game's r_devoGI_normalMaps"},
         {"-modellightmaps <0|1>", "Models get lightmaps of their own like the walls, as q3map2's FORCE_META does (default 1); 0 keeps them lit per vertex. Match the game's r_devoGI_modelLightmaps"},
+        {"-modellight <f>", "How much light models with lightmaps take, the same for all of them (default 1.6). Match the game's r_devoGI_modelLight"},
         {"-live", "Bake for live lighting (r_devoGI_live 1): only the live layer, lamps and probes; writes <map>.live.devogi"},
         {"-sunbounceblur <F>", "How wide the live layer's sun bounce is spread, in game units (default 160)"},
         {"-livesky <F>", "Sky light in the live lighting layer, times -sky (r_devoGI_liveSky, default 6)"},
