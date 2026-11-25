@@ -25,6 +25,9 @@ Maps made for rend2 bring their own HDR lighting (maps/<name>/*.hdr, *.raw). The
 game leaves DevoGI off for those, so they're marked in the list and left out of
 "All" - baking them would only make files the game never uses.
 
+It looks like a Windows 95 program: classic controls, the MS Sans Serif font and
+a frame and title bar it draws itself (see "The Windows 95 look").
+
 It's one file of plain Win32 on purpose: easy to read, easy to change, nothing
 to install. Build it with the rest of DevoQ3Map2 (tools/precompile).
 
@@ -47,7 +50,9 @@ DevoJK by Devoted, GPLv2.
 #include <vector>
 
 #pragma comment( lib, "comctl32.lib" )
-#pragma comment( linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"" )
+#pragma comment( lib, "uxtheme.lib" )
+#include <uxtheme.h>
+// (no Common Controls 6 manifest on purpose: the controls keep their classic look)
 
 // ---------------------------------------------------------------------------
 // Little helpers
@@ -793,18 +798,213 @@ static void FillList()
 	SetWindowTextA( g_status, text );
 }
 
+/*
+===========================================================================
+The Windows 95 look
+
+The window has no frame from Windows: it draws its own, the way Windows 95 did - a
+raised grey 3D border and a navy title bar (grey when the window is not active) with
+the icon, the title in bold and the three caption buttons. The frame is the
+"non-client" area: WM_NCCALCSIZE makes room for it, WM_NCPAINT draws it,
+WM_NCHITTEST tells Windows where the title bar, the borders and the buttons are,
+so moving and resizing work as usual.
+===========================================================================
+*/
+enum { K_BORDER = 4, K_CAPTION = 18, K_BTN_W = 16, K_BTN_H = 14 };
+enum { HIT_NONE = 0 };
+static bool g_active = true;
+static int g_pressedBtn;		// HTCLOSE / HTMAXBUTTON / HTMINBUTTON while held down
+static HFONT g_font95, g_fontTitle;
+static HICON g_smallIcon;
+
+// the caption buttons, in window coordinates
+static RECT CaptionButton( HWND wnd, int which )
+{
+	RECT w;
+	GetWindowRect( wnd, &w );
+	const int width = w.right - w.left;
+	const int top = K_BORDER + ( K_CAPTION - K_BTN_H ) / 2;
+	int right = width - K_BORDER - 2;
+	if ( which == HTMAXBUTTON )
+		right -= K_BTN_W + 2;
+	else if ( which == HTMINBUTTON )
+		right -= K_BTN_W * 2 + 2;
+	RECT r = { right - K_BTN_W, top, right, top + K_BTN_H };
+	return r;
+}
+
+static void PaintFrame95( HWND wnd )
+{
+	HDC dc = GetWindowDC( wnd );
+	RECT w;
+	GetWindowRect( wnd, &w );
+	RECT r = { 0, 0, w.right - w.left, w.bottom - w.top };
+
+	// the border: raised 3D edge, then grey up to the client area
+	HBRUSH face = GetSysColorBrush( COLOR_BTNFACE );
+	RECT band;
+	band = { 0, 0, r.right, K_BORDER + K_CAPTION + 1 }; FillRect( dc, &band, face );
+	band = { 0, r.bottom - K_BORDER, r.right, r.bottom }; FillRect( dc, &band, face );
+	band = { 0, 0, K_BORDER, r.bottom }; FillRect( dc, &band, face );
+	band = { r.right - K_BORDER, 0, r.right, r.bottom }; FillRect( dc, &band, face );
+	DrawEdge( dc, &r, EDGE_RAISED, BF_RECT );
+
+	// the title bar
+	RECT cap = { K_BORDER, K_BORDER, r.right - K_BORDER, K_BORDER + K_CAPTION };
+	HBRUSH bar = CreateSolidBrush( g_active ? RGB( 0, 0, 128 ) : RGB( 128, 128, 128 ) );
+	FillRect( dc, &cap, bar );
+	DeleteObject( bar );
+	if ( g_smallIcon )
+		DrawIconEx( dc, cap.left + 1, cap.top + 1, g_smallIcon, 16, 16, 0, NULL, DI_NORMAL );
+	char title[256];
+	GetWindowTextA( wnd, title, sizeof( title ) );
+	RECT text = { cap.left + 20, cap.top, CaptionButton( wnd, HTMINBUTTON ).left - 4, cap.bottom };
+	SetBkMode( dc, TRANSPARENT );
+	SetTextColor( dc, g_active ? RGB( 255, 255, 255 ) : RGB( 192, 192, 192 ) );
+	HGDIOBJ old = SelectObject( dc, g_fontTitle );
+	DrawTextA( dc, title, -1, &text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX );
+	SelectObject( dc, old );
+
+	// the caption buttons
+	RECT b = CaptionButton( wnd, HTMINBUTTON );
+	DrawFrameControl( dc, &b, DFC_CAPTION, DFCS_CAPTIONMIN | ( g_pressedBtn == HTMINBUTTON ? DFCS_PUSHED : 0 ) );
+	b = CaptionButton( wnd, HTMAXBUTTON );
+	DrawFrameControl( dc, &b, DFC_CAPTION, ( IsZoomed( wnd ) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMAX ) | ( g_pressedBtn == HTMAXBUTTON ? DFCS_PUSHED : 0 ) );
+	b = CaptionButton( wnd, HTCLOSE );
+	DrawFrameControl( dc, &b, DFC_CAPTION, DFCS_CAPTIONCLOSE | ( g_pressedBtn == HTCLOSE ? DFCS_PUSHED : 0 ) );
+	ReleaseDC( wnd, dc );
+}
+
+static LRESULT HitTest95( HWND wnd, LPARAM lp )
+{
+	RECT w;
+	GetWindowRect( wnd, &w );
+	POINT pt = { (short)LOWORD( lp ) - w.left, (short)HIWORD( lp ) - w.top };
+	const int width = w.right - w.left, height = w.bottom - w.top;
+	for ( int which : { HTCLOSE, HTMAXBUTTON, HTMINBUTTON } ) {
+		RECT b = CaptionButton( wnd, which );
+		if ( PtInRect( &b, pt ) )
+			return which;
+	}
+	if ( !IsZoomed( wnd ) ) {
+		const int g = K_BORDER + 2;	// a little more grip than the border is wide
+		const bool left = pt.x < g, right = pt.x >= width - g, top = pt.y < g, bottom = pt.y >= height - g;
+		if ( top && left ) return HTTOPLEFT;
+		if ( top && right ) return HTTOPRIGHT;
+		if ( bottom && left ) return HTBOTTOMLEFT;
+		if ( bottom && right ) return HTBOTTOMRIGHT;
+		if ( left ) return HTLEFT;
+		if ( right ) return HTRIGHT;
+		if ( top ) return HTTOP;
+		if ( bottom ) return HTBOTTOM;
+	}
+	if ( pt.y < K_BORDER + K_CAPTION ) {
+		if ( pt.x < K_BORDER + 18 )
+			return HTSYSMENU;
+		return HTCAPTION;
+	}
+	return HTCLIENT;
+}
+
 static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 {
 	switch ( msg ) {
+	// ---- the Windows 95 frame ----
+	case WM_NCCALCSIZE: {
+		RECT *r = wp ? &( (NCCALCSIZE_PARAMS *)lp )->rgrc[0] : (RECT *)lp;
+		r->left += K_BORDER;
+		r->right -= K_BORDER;
+		r->top += K_BORDER + K_CAPTION + 1;
+		r->bottom -= K_BORDER;
+		return 0;
+	}
+	case WM_NCPAINT:
+		PaintFrame95( wnd );
+		return 0;
+	case WM_NCACTIVATE:
+		g_active = wp != 0;
+		PaintFrame95( wnd );
+		return TRUE;
+	case WM_SETTEXT: {
+		const LRESULT res = DefWindowProcA( wnd, msg, wp, lp );
+		PaintFrame95( wnd );
+		return res;
+	}
+	case WM_NCHITTEST:
+		return HitTest95( wnd, lp );
+	case WM_NCLBUTTONDOWN:
+		if ( wp == HTCLOSE || wp == HTMAXBUTTON || wp == HTMINBUTTON ) {
+			g_pressedBtn = (int)wp;
+			PaintFrame95( wnd );
+			return 0;
+		}
+		if ( wp == HTSYSMENU )
+			return 0;
+		break;
+	case WM_NCLBUTTONDBLCLK:
+		if ( wp == HTSYSMENU ) {
+			PostMessageA( wnd, WM_CLOSE, 0, 0 );
+			return 0;
+		}
+		if ( wp == HTCAPTION ) {
+			ShowWindow( wnd, IsZoomed( wnd ) ? SW_RESTORE : SW_MAXIMIZE );
+			return 0;
+		}
+		break;
+	case WM_NCMOUSELEAVE:
+	case WM_NCLBUTTONUP: {
+		const int pressed = g_pressedBtn;
+		g_pressedBtn = 0;
+		if ( pressed ) {
+			PaintFrame95( wnd );
+			if ( msg == WM_NCLBUTTONUP && (int)wp == pressed ) {
+				if ( pressed == HTCLOSE )
+					PostMessageA( wnd, WM_CLOSE, 0, 0 );
+				else if ( pressed == HTMAXBUTTON )
+					ShowWindow( wnd, IsZoomed( wnd ) ? SW_RESTORE : SW_MAXIMIZE );
+				else
+					ShowWindow( wnd, SW_MINIMIZE );
+			}
+			return 0;
+		}
+		break;
+	}
+	case WM_NCRBUTTONUP:
+		if ( wp == HTCAPTION || wp == HTSYSMENU ) {
+			HMENU sys = GetSystemMenu( wnd, FALSE );
+			const int pick = TrackPopupMenu( sys, TPM_RETURNCMD, (short)LOWORD( lp ), (short)HIWORD( lp ), 0, wnd, NULL );
+			if ( pick )
+				SendMessageA( wnd, WM_SYSCOMMAND, pick, 0 );
+			return 0;
+		}
+		break;
+	case WM_NCMOUSEMOVE:
+		if ( g_pressedBtn && (int)wp != g_pressedBtn ) {
+			g_pressedBtn = 0;
+			PaintFrame95( wnd );
+		}
+		break;
+
 	case WM_CREATE: {
-		HFONT font = (HFONT)GetStockObject( DEFAULT_GUI_FONT );
-		auto make = [&]( const char *cls, const char *text, DWORD style, int id ) {
-			HWND h = CreateWindowExA( 0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10, wnd, (HMENU)(INT_PTR)id, NULL, NULL );
+		// MS Sans Serif 8, the Windows 95 font, and its bold version for the title bar
+		HDC sdc = GetDC( NULL );
+		const int px = -MulDiv( 8, GetDeviceCaps( sdc, LOGPIXELSY ), 72 );
+		ReleaseDC( NULL, sdc );
+		g_font95 = CreateFontA( px, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+			NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, "MS Sans Serif" );
+		g_fontTitle = CreateFontA( px, 0, 0, 0, FW_BOLD, 0, 0, 0, ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+			NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, "MS Sans Serif" );
+		g_smallIcon = (HICON)LoadImageA( GetModuleHandleA( NULL ), MAKEINTRESOURCEA( 1 ), IMAGE_ICON, 16, 16, 0 );
+		HFONT font = g_font95;
+		auto make = [&]( const char *cls, const char *text, DWORD style, int id, DWORD exStyle = 0 ) {
+			HWND h = CreateWindowExA( exStyle, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10, wnd, (HMENU)(INT_PTR)id, NULL, NULL );
 			SendMessageA( h, WM_SETFONT, (WPARAM)font, TRUE );
+			SetWindowTheme( h, L"", L"" );		// classic, whatever the system theme
 			return h;
 		};
-		g_list = make( WC_LISTVIEWA, "", LVS_REPORT | LVS_SHOWSELALWAYS | WS_BORDER, ID_LIST );
-		ListView_SetExtendedListViewStyle( g_list, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES );
+		g_list = make( WC_LISTVIEWA, "", LVS_REPORT | LVS_SHOWSELALWAYS, ID_LIST, WS_EX_CLIENTEDGE );
+		SetWindowTheme( ListView_GetHeader( g_list ), L"", L"" );
+		ListView_SetExtendedListViewStyle( g_list, LVS_EX_FULLROWSELECT );
 		const char *cols[] = { "Map", "High spec", "Low spec", "Found in", "Baked", "Delete" };
 		const int widths[] = { 220, 70, 70, 140, 300, 120 };
 		for ( int i = 0; i < 6; i++ ) {
@@ -816,11 +1016,11 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			ListView_InsertColumn( g_list, i, &c );
 		}
 		g_status = make( "STATIC", "", SS_LEFTNOWORDWRAP, ID_STATUS );
-		g_progress = make( PROGRESS_CLASSA, "", PBS_SMOOTH, ID_PROGRESS );
+		g_progress = make( PROGRESS_CLASSA, "", 0, ID_PROGRESS, WS_EX_STATICEDGE );		// blocks, like Windows 95
 		SendMessageA( g_progress, PBM_SETRANGE32, 0, 1000 );
 		g_all = make( "BUTTON", "All", BS_PUSHBUTTON, ID_ALL );
 		g_none = make( "BUTTON", "None", BS_PUSHBUTTON, ID_NONE );
-		g_mode = make( "COMBOBOX", "", CBS_DROPDOWNLIST, ID_MODE );
+		g_mode = make( "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL, ID_MODE );
 		for ( const char *s : { "High spec", "Low spec", "Both" } )
 			SendMessageA( g_mode, CB_ADDSTRING, 0, (LPARAM)s );
 		SendMessageA( g_mode, CB_SETCURSEL, 2, 0 );
@@ -832,10 +1032,20 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 	case WM_SIZE:
 		Layout( LOWORD( lp ), HIWORD( lp ) );
 		return 0;
-	case WM_GETMINMAXINFO:
-		( (MINMAXINFO *)lp )->ptMinTrackSize.x = 560;
-		( (MINMAXINFO *)lp )->ptMinTrackSize.y = 300;
+	case WM_GETMINMAXINFO: {
+		MINMAXINFO *mm = (MINMAXINFO *)lp;
+		mm->ptMinTrackSize.x = 560;
+		mm->ptMinTrackSize.y = 300;
+		// maximized: the work area of the window's screen, not over the taskbar
+		MONITORINFO mi = { sizeof( mi ) };
+		if ( GetMonitorInfoA( MonitorFromWindow( wnd, MONITOR_DEFAULTTONEAREST ), &mi ) ) {
+			mm->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+			mm->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+			mm->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+			mm->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+		}
 		return 0;
+	}
 	case WM_COMMAND:
 		switch ( LOWORD( wp ) ) {
 		case ID_PREBAKE:
@@ -1087,6 +1297,7 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE, LPSTR, int show )
 
 	WNDCLASSA wc = {};
 	wc.lpfnWndProc = WndProc;
+	wc.style = CS_DBLCLKS;
 	wc.hInstance = inst;
 	wc.hCursor = LoadCursor( NULL, IDC_ARROW );
 	wc.hbrBackground = (HBRUSH)( COLOR_BTNFACE + 1 );
@@ -1095,8 +1306,9 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE, LPSTR, int show )
 		wc.hIcon = LoadIcon( NULL, IDI_APPLICATION );
 	wc.lpszClassName = "DevoPrecompile";
 	RegisterClassA( &wc );
-	g_wnd = CreateWindowA( wc.lpszClassName, "Precompile Shaders - DevoJK lighting", WS_OVERLAPPEDWINDOW,
-		CW_USEDEFAULT, CW_USEDEFAULT, 960, 560, NULL, NULL, inst, NULL );
+	g_wnd = CreateWindowA( wc.lpszClassName, "Precompile Shaders - DevoJK lighting",
+		WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
+		( GetSystemMetrics( SM_CXSCREEN ) - 960 ) / 2, ( GetSystemMetrics( SM_CYSCREEN ) - 560 ) / 2, 960, 560, NULL, NULL, inst, NULL );
 	FillList();
 	ShowWindow( g_wnd, show );
 	g_changed.assign( g_maps.size(), 0 );
