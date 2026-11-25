@@ -402,7 +402,7 @@ void HelpCommon()
 void HelpDevoGI()
 {
     struct HelpOption devogi[] = {
-        {"-devogi <filename.bsp>", "Bakes DevoJK's DevoGI lighting (maps/<name>.devogi) for a finished map, exactly like the game does on first load (on the graphics card when it can). The BSP may also be a map inside the game's pk3 files"},
+        {"-devogi <filename.bsp>", "Bakes DevoJK's DevoGI lighting (maps/<name>_LO_GI.DAT, or _HI_GI.DAT with -live) for a finished map, exactly like the game does on first load (on the graphics card when it can). The BSP may also be a map inside the game's pk3 files"},
         {"-scale <N>", "Lightmap resolution multiplier 1 to 16, the same for every surface (r_devoGI_scale, default 4)"},
         {"-rays <N>", "Rays per bounce-light sample (r_devoGI_rays, default 128)"},
         {"-bounces <N>", "Light bounces 1-16 (r_devoGI_bounces, default 8)"},
@@ -411,7 +411,7 @@ void HelpDevoGI()
         {"-normalmaps <f>", "How strongly normal maps (.mtr normalMap, or a texture's _n / _nh twin) shape the baked light (default 1, 0 = not at all). Match the game's r_devoGI_normalMaps"},
         {"-modellightmaps <0|1>", "Models get lightmaps of their own like the walls, as q3map2's FORCE_META does (default 1); 0 keeps them lit per vertex. Match the game's r_devoGI_modelLightmaps"},
         {"-modellight <f>", "How much light models with lightmaps take, the same for all of them (default 1.6). Match the game's r_devoGI_modelLight"},
-        {"-live", "Bake for live lighting (r_devoGI_live 1): only the live layer, lamps and probes; writes <map>.live.devogi"},
+        {"-live", "Bake for live lighting (r_devoGI_live 1): only the live layer, lamps and probes; writes <map>_HI_GI.DAT"},
         {"-sunbounceblur <F>", "How wide the live layer's sun bounce is spread, in game units (default 160)"},
         {"-livesky <F>", "Sky light in the live lighting layer, times -sky (r_devoGI_liveSky, default 6)"},
         {"-aa <F>", "Shadow anti-aliasing width in texels (r_devoGI_aa, default 2)"},
@@ -430,8 +430,8 @@ void HelpDevoGI()
         {"-nogpu", "Trace all rays on the CPU (by default the graphics card traces the bounce light when Vulkan is available)"},
         {"-gpudirect", "Trace the direct light on the graphics card too. Same result; faster only on a strong dedicated GPU (on integrated graphics the CPU is quicker)"},
         {"-maxscale <N>", "Largest scale allowed (the game also limits it by its GPU, 8 on current GPUs)"},
-        {"-out <file>", "Where to write the .devogi file (default: next to the BSP)"},
-        {"-check", "No bake: tell whether the existing .devogi file still fits (exit code 0 ok, 2 textures or shaders changed since, 3 settings changed, 4 missing)"},
+        {"-out <file>", "Where to write the bake file (default: next to the BSP)"},
+        {"-check", "No bake: tell whether the existing bake file still fits (exit code 0 ok, 2 textures or shaders changed since, 3 settings changed, 4 missing)"},
     };
     HelpOptions("DevoGI Stage", 0, 100, devogi, sizeof(devogi)/sizeof(struct HelpOption));
 }

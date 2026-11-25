@@ -4,7 +4,7 @@
 
    Bakes the lighting of DevoJK's renderer ahead of time, on the CPU, from the
    command line. It takes a finished BSP (it does not change it) and writes the
-   same maps/<name>.devogi file the game would write on the map's first load:
+   same maps/<name>_HI_GI.DAT / _LO_GI.DAT file the game would write on the map's first load:
 
        q3map2 -game ja -fs_basepath "C:/Games/EternalJK" -fs_game EternalJK
               -devogi -scale 8 maps/mp/ffa3.bsp
@@ -354,7 +354,7 @@ static bool DevoGI_ReadBSP( const char *path, std::vector<uint8_t> &out, std::st
 
 
 
-// creates the folders on the way to a file (e.g. maps/mp/ for maps/mp/ffa3.devogi)
+// creates the folders on the way to a file (e.g. maps/mp/ for maps/mp/ffa3_LO_GI.DAT)
 static void DevoGI_MakeFolders( const char *filePath ){
 	std::string p = filePath;
 	std::replace( p.begin(), p.end(), '\\', '/' );
@@ -465,7 +465,7 @@ int DevoGIMain( int argc, char **argv ){
 	/* where the result goes: next to the BSP, or maps/... under the current folder */
 	if ( !outPath[ 0 ] ) {
 		std::string o = vfsName.empty() ? std::string( source ) : mapName;
-		o = o.substr( 0, o.size() - 4 ) + ( settings.liveOnly ? ".live.devogi" : ".devogi" );
+		o = o.substr( 0, o.size() - 4 ) + ( settings.liveOnly ? "_HI_GI.DAT" : "_LO_GI.DAT" );
 		strcpy( outPath, o.c_str() );
 	}
 
@@ -586,7 +586,7 @@ int DevoGIMain( int argc, char **argv ){
 	}
 	Sys_Printf( "DevoGI: wrote %s (%.1f MB, %dx%d lightmaps)\n", outPath, file.size() / ( 1024.0 * 1024.0 ), result.pageSize, result.pageSize );
 	Sys_Printf( "Put it in the game's maps folder (e.g. EternalJK/%s%s). The game uses it when\n",
-				mapName.substr( 0, mapName.size() - 4 ).c_str(), settings.liveOnly ? ".live.devogi" : ".devogi" );
+				mapName.substr( 0, mapName.size() - 4 ).c_str(), settings.liveOnly ? "_HI_GI.DAT" : "_LO_GI.DAT" );
 	Sys_Printf( "the player's r_devoGI_* settings match the options used here (r_devoGI_scale %d, r_devoGI_live %d).\n",
 				scale, settings.liveOnly ? 1 : 0 );
 	return 0;
