@@ -428,6 +428,7 @@ void HelpDevoGI()
         {"-nogpu", "Trace all rays on the CPU (by default the graphics card traces the bounce light when Vulkan is available)"},
         {"-gpudirect", "Trace the direct light on the graphics card too. Same result; faster only on a strong dedicated GPU (on integrated graphics the CPU is quicker)"},
         {"-maxscale <N>", "Largest scale allowed (the game also limits it by its GPU, 8 on current GPUs)"},
+        {"-extreme", "EQ bake: extreme quality for maps you ship or put up for download - four times the rays (at least 512), at least 16 bounces and 32 live bounces, resolution scale 12 or more. Takes hours. The game uses such a bake whatever the player's quality settings"},
         {"-out <file>", "Where to write the bake file (default: next to the BSP)"},
         {"-check", "No bake: tell whether the existing bake file still fits (exit code 0 ok, 2 textures or shaders changed since, 3 settings changed, 4 missing)"},
     };

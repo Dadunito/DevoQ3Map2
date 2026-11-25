@@ -385,6 +385,7 @@ int DevoGIMain( int argc, char **argv ){
 	char outPath[ 1024 ] = "";
 	int maxScale = 16;	// the game also limits this by its GPU's texture size (128 * scale per page)
 	bool checkOnly = false;	// -check: only tell whether the existing file still fits
+	bool extreme = false;	// -extreme: an EQ bake (see help)
 
 	// main() passes every argument; ours are the ones between "-devogi" and the map
 	int i = 1;
@@ -429,10 +430,21 @@ int DevoGIMain( int argc, char **argv ){
 		else if ( !Q_stricmp( a, "-threads" ) ) settings.threads = atoi( next() );
 		else if ( !Q_stricmp( a, "-nogpu" ) ) settings.gpu = 0;
 		else if ( !Q_stricmp( a, "-gpudirect" ) ) DG_SetGpuDirect( true );
+		else if ( !Q_stricmp( a, "-extreme" ) ) extreme = true;
 		else if ( !Q_stricmp( a, "-maxscale" ) ) maxScale = atoi( next() );
 		else if ( !Q_stricmp( a, "-out" ) ) strcpy( outPath, ExpandArg( next() ) );
 		else if ( !Q_stricmp( a, "-check" ) ) checkOnly = true;
 		else Sys_FPrintf( SYS_WRN, "WARNING: DevoGI: unknown option \"%s\"\n", a );
+	}
+
+	/* EQ bake: extreme quality, whatever the other options say */
+	if ( extreme ) {
+		settings.rays = ( std::max )( settings.rays * 4, 512 );
+		settings.bounces = ( std::max )( settings.bounces, 16 );
+		settings.liveBounces = 32;
+		settings.scale = ( std::max )( settings.scale, 12 );
+		Sys_Printf( "DevoGI: EQ bake (extreme quality): %d rays, %d bounces, %d live bounces, scale %d\n",
+			settings.rays, settings.bounces, settings.liveBounces, settings.scale );
 	}
 
 	/* the map */
@@ -551,7 +563,9 @@ int DevoGIMain( int argc, char **argv ){
 		Error( "DevoGI: %s has no lightmaps inside the BSP (external lightmaps are not supported yet)", mapName.c_str() );
 	}
 
-	const std::vector<uint8_t> file = DG_WriteCache( DG_BspHash( bsp.data() ), DG_SettingsHash( settings, scale ), result );
+	// an EQ bake gets the key the game takes whatever its quality settings
+	const uint64_t key = extreme ? DG_ExtremeSettingsHash( settings ) : DG_SettingsHash( settings, scale );
+	const std::vector<uint8_t> file = DG_WriteCache( DG_BspHash( bsp.data() ), key, result );
 	DevoGI_MakeFolders( outPath );
 	FILE *f = fopen( outPath, "wb" );
 	if ( !f || fwrite( file.data(), 1, file.size(), f ) != file.size() ) {

@@ -10,7 +10,10 @@ game, so nobody has to sit through a bake while a map loads.
   - It lists every map it finds: inside the pk3 files in base/ and EternalJK/
     (the original game, and any map pack someone downloaded) and loose .bsp
     files in their maps/ folders.
-  - Tick the maps you want, pick High spec, Low spec or Both, press Prebake.
+  - Tick High spec and/or Low spec for the maps you want and press Prebake, or
+    EQ bake for extreme quality (hours per map: for maps you ship or put up for
+    download - the game uses those bakes whatever the player's quality settings).
+    Delete moves the ticked bakes to the Recycle Bin.
     The maps are baked one after the other into EternalJK/maps/, with exactly
     the settings from EternalJK/eternaljk.cfg, so the game picks the files up
     as if it had baked them itself.
@@ -18,8 +21,9 @@ game, so nobody has to sit through a bake while a map loads.
 High spec is r_devoGI_live 1 (live sun and light sources, files named
 <map>_HI_GI.DAT), low spec is r_devoGI_live 0 (everything baked, <map>_LO_GI.DAT).
 Bakes saved under the old names (<map>.live.devogi, <map>.devogi) get the new names
-when the window opens. The Delete column moves a map's high or low spec bake to the
-Recycle Bin.
+when the window opens. The Delete button moves the ticked bakes to the
+Recycle Bin. While it bakes, the computer doesn't go to sleep (like a video
+player). Hovering over a button or box for a moment explains it.
 
 Maps made for rend2 bring their own HDR lighting (maps/<name>/*.hdr, *.raw). The
 game leaves DevoGI off for those, so they're marked in the list and left out of
@@ -348,7 +352,7 @@ static std::string CompilerSettings( const std::map<std::string, std::string> &c
 // ---------------------------------------------------------------------------
 
 enum {
-	ID_LIST = 100, ID_MODE, ID_PREBAKE, ID_EXIT, ID_ALL, ID_NONE, ID_STATUS, ID_SETTINGS,
+	ID_LIST = 100, ID_DELETE, ID_EQBAKE, ID_PREBAKE, ID_EXIT, ID_ALL, ID_NONE, ID_STATUS, ID_SETTINGS,
 	ID_SET_TRAY, ID_TRAY_OPEN, ID_TRAY_EXIT, ID_PROGRESS,
 	WM_TRAY = WM_APP + 50,		// the tray icon was clicked (lParam = the mouse message)
 	WM_BAKE_ROW = WM_APP + 1,	// wParam = row, lParam = new status text (heap, freed by the UI)
@@ -360,7 +364,8 @@ enum {
 	WM_BAKE_PROGRESS,			// wParam = the whole prebake's progress, 0 .. 1000
 };
 
-static HWND g_wnd, g_list, g_mode, g_prebake, g_exit, g_all, g_none, g_status, g_settings, g_progress;
+static HWND g_wnd, g_list, g_delete, g_eqbake, g_prebake, g_exit, g_all, g_none, g_status, g_settings, g_progress, g_tips;
+static bool g_extreme;		// the bake that is running is an EQ bake
 
 /*
 The progress bar covers the whole prebake: every map and spec is one step, and the
@@ -491,7 +496,7 @@ static bool BakeOne( const MapEntry &m, bool live, const std::string &settings )
 		CreateDirectoryA( out.substr( 0, i ).c_str(), NULL );
 
 	std::string cmd = "\"" + g_compiler + "\" -game ja -fs_basepath \"" + g_game + "\" -fs_game EternalJK -devogi"
-		+ ( live ? " -live" : "" ) + settings + " -out \"" + out + "\" " + m.bsp;
+		+ ( live ? " -live" : "" ) + settings + ( g_extreme ? " -extreme" : "" ) + " -out \"" + out + "\" " + m.bsp;
 
 	// the compiler's output comes back through a pipe, so the window can show its progress
 	SECURITY_ATTRIBUTES sa = { sizeof( sa ), NULL, TRUE };
@@ -563,9 +568,10 @@ static std::vector<Job> g_jobs;
 /*
 Every map has two ticks of its own: High spec and Low spec (the list's second and
 third column). Click a cell to tick or untick it, or a column's header for the whole
-column; All ticks every map the way the High / Low / Both box says, None clears all.
+column; All ticks both for every map, None clears all. The ticks say what Prebake,
+EQ bake and Delete work on.
 */
-enum { COL_MAP, COL_HIGH, COL_LOW, COL_SOURCE, COL_STATUS, COL_DELETE };
+enum { COL_MAP, COL_HIGH, COL_LOW, COL_SOURCE, COL_STATUS };
 static std::vector<char> g_tickHigh, g_tickLow;
 
 static DWORD WINAPI Worker( LPVOID )
@@ -583,12 +589,12 @@ static DWORD WINAPI Worker( LPVOID )
 		const bool doLow = job.low;
 		bool ok = true;
 		if ( doHigh && !g_cancel ) {
-			PostText( WM_BAKE_ROW, job.row, "baking high spec..." );
+			PostText( WM_BAKE_ROW, job.row, g_extreme ? "EQ baking high spec (extreme quality, takes hours)..." : "baking high spec..." );
 			ok = BakeOne( job.map, true, settings ) && ok;
 			g_stepsDone++;
 		}
 		if ( doLow && !g_cancel ) {
-			PostText( WM_BAKE_ROW, job.row, "baking low spec..." );
+			PostText( WM_BAKE_ROW, job.row, g_extreme ? "EQ baking low spec (extreme quality, takes hours)..." : "baking low spec..." );
 			ok = BakeOne( job.map, false, settings ) && ok;
 			g_stepsDone++;
 		}
@@ -678,13 +684,23 @@ static void StopChecker()
 static void SetBusy( bool busy )
 {
 	EnableWindow( g_prebake, !busy );
-	EnableWindow( g_mode, !busy );
+	EnableWindow( g_eqbake, !busy );
+	EnableWindow( g_delete, !busy );
 	EnableWindow( g_all, !busy );
 	EnableWindow( g_none, !busy );
 	SetWindowTextA( g_exit, busy ? "Stop" : "Exit" );
 }
 
-static void StartPrebake()
+/*
+While a bake runs the computer stays awake, like with a video player: no sleep, the
+screen stays on. Windows takes it back as soon as the bake ends (or the program does).
+*/
+static void StayAwake( bool on )
+{
+	SetThreadExecutionState( on ? ( ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED ) : ES_CONTINUOUS );
+}
+
+static void StartPrebake( bool extreme )
 {
 	g_jobs.clear();
 	for ( size_t i = 0; i < g_maps.size() && i < g_tickHigh.size(); i++ )
@@ -694,12 +710,27 @@ static void StartPrebake()
 		MessageBoxA( g_wnd, "Tick High spec or Low spec (or both) for the maps you want to prebake first.", "Precompile Shaders", MB_OK | MB_ICONINFORMATION );
 		return;
 	}
+	if ( extreme ) {
+		std::string list;
+		for ( size_t k = 0; k < g_jobs.size() && k < 12; k++ )
+			list += "\n" + g_jobs[k].map.bsp + ( g_jobs[k].high && g_jobs[k].low ? "  (high + low)" : g_jobs[k].high ? "  (high)" : "  (low)" );
+		if ( g_jobs.size() > 12 )
+			list += "\n...";
+		const std::string text = "EQ bake: extreme quality, for maps you ship or put up for download.\n\n"
+			"Four times the rays and the deepest bounces, at resolution scale 12 or more. "
+			"The game uses these bakes whatever the player's quality settings.\n\n"
+			"It takes hours - a map like ffa5 about 4 on a laptop. The computer stays awake meanwhile.\n" + list + "\n\nStart?";
+		if ( MessageBoxA( g_wnd, text.c_str(), "EQ bake", MB_YESNO | MB_ICONQUESTION ) != IDYES )
+			return;
+	}
 	if ( !FileExists( g_compiler ) ) {
 		MessageBoxA( g_wnd, "mapcompiler.exe was not found next to this program.\nPut both in the game folder.", "Precompile Shaders", MB_OK | MB_ICONERROR );
 		return;
 	}
 	StopChecker();		// the check and a bake don't run side by side
 	g_cancel = 0;
+	g_extreme = extreme;
+	StayAwake( true );
 	SetBusy( true );
 	g_worker = CreateThread( NULL, 0, Worker, NULL, 0, NULL );
 }
@@ -711,52 +742,70 @@ static void Layout( int w, int h )
 	MoveWindow( g_progress, 10, h - 72, w - 20, 18, TRUE );
 	MoveWindow( g_all, 10, h - 44, 80, 30, TRUE );
 	MoveWindow( g_none, 95, h - 44, 80, 30, TRUE );
-	MoveWindow( g_mode, 190, h - 40, 130, 200, TRUE );
-	MoveWindow( g_settings, w - 315, h - 44, 95, 30, TRUE );
+	MoveWindow( g_settings, w - 525, h - 44, 95, 30, TRUE );
+	MoveWindow( g_delete, w - 420, h - 44, 95, 30, TRUE );
+	MoveWindow( g_eqbake, w - 315, h - 44, 95, 30, TRUE );
 	MoveWindow( g_prebake, w - 210, h - 44, 95, 30, TRUE );
 	MoveWindow( g_exit, w - 105, h - 44, 95, 30, TRUE );
 }
 
 /*
-The Delete cell of a map: "delete low | high" for the bakes it has. A click on the
-low or high half moves that bake to the Recycle Bin (after asking).
+Delete: the ticked bakes (High spec ticked: the high spec file, Low spec: the low
+spec file) go to the Recycle Bin, after asking.
 */
-static std::string DeleteText( const MapEntry &m )
+static void ShowTicks( int row );
+static void DeleteTicked()
 {
-	const bool high = FileExists( OutputName( m, true ) ), low = FileExists( OutputName( m, false ) );
-	if ( high && low )
-		return "delete low | high";
-	if ( low )
-		return "delete low";
-	if ( high )
-		return "delete high";
-	return "";
-}
-
-static void DeleteBake( int row, bool live )
-{
-	const MapEntry &m = g_maps[row];
-	const std::string file = OutputName( m, live );
-	if ( !FileExists( file ) )
+	std::vector<std::string> files;
+	std::vector<std::pair<int, bool>> which;		// row, high spec
+	for ( size_t i = 0; i < g_maps.size() && i < g_tickHigh.size(); i++ )
+		for ( int live = 1; live >= 0; live-- )
+			if ( ( live ? g_tickHigh[i] : g_tickLow[i] ) && FileExists( OutputName( g_maps[i], live != 0 ) ) ) {
+				files.push_back( OutputName( g_maps[i], live != 0 ) );
+				which.push_back( { (int)i, live != 0 } );
+			}
+	if ( files.empty() ) {
+		MessageBoxA( g_wnd, "None of the ticked maps has a bake to delete.@B@nTick High spec or Low spec for the bakes you want to delete.", "Precompile Shaders", MB_OK | MB_ICONINFORMATION );
 		return;
-	const std::string text = std::string( "Delete the " ) + ( live ? "high" : "low" ) + " spec bake of " + m.bsp + "?\n\n"
-		+ file + "\n\nIt goes to the Recycle Bin.";
-	if ( MessageBoxA( g_wnd, text.c_str(), "Precompile Shaders", MB_YESNO | MB_ICONQUESTION ) != IDYES )
+	}
+	std::string text = "Delete these bakes? They go to the Recycle Bin.@B@n";
+	for ( size_t k = 0; k < which.size() && k < 15; k++ )
+		text += "@B@n" + g_maps[which[k].first].bsp + ( which[k].second ? "  - high spec" : "  - low spec" );
+	if ( which.size() > 15 )
+		text += "@B@n...";
+	if ( MessageBoxA( g_wnd, text.c_str(), "Delete", MB_YESNO | MB_ICONQUESTION ) != IDYES )
 		return;
-	std::vector<char> from( file.begin(), file.end() );
-	from.push_back( 0 );
+	std::vector<char> from;
+	for ( const std::string &f : files ) {
+		from.insert( from.end(), f.begin(), f.end() );
+		from.push_back( 0 );
+	}
 	from.push_back( 0 );		// the list of files ends with two zeros
 	SHFILEOPSTRUCTA op = {};
 	op.hwnd = g_wnd;
 	op.wFunc = FO_DELETE;
 	op.pFrom = from.data();
 	op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
-	if ( SHFileOperationA( &op ) != 0 || FileExists( file ) )
-		MessageBoxA( g_wnd, ( "Could not delete " + file + "\n(is the game using it right now?)" ).c_str(), "Precompile Shaders", MB_OK | MB_ICONERROR );
-	if ( (size_t)row < g_changed.size() )
-		g_changed[row] &= live ? ~1 : ~2;
-	SetRow( row, COL_STATUS, StatusOf( m ) );
-	SetRow( row, COL_DELETE, DeleteText( m ) );
+	SHFileOperationA( &op );
+	std::string failed;
+	for ( size_t k = 0; k < which.size(); k++ ) {
+		const int row = which[k].first;
+		const bool live = which[k].second;
+		if ( FileExists( files[k] ) ) {
+			failed += "@B@n" + files[k];
+			continue;
+		}
+		if ( (size_t)row < g_changed.size() )
+			g_changed[row] &= live ? ~1 : ~2;
+		if ( live )
+			g_tickHigh[row] = 0;
+		else
+			g_tickLow[row] = 0;
+		ShowTicks( row );
+		SetRow( row, COL_STATUS, StatusOf( g_maps[row] ) );
+	}
+	if ( !failed.empty() )
+		MessageBoxA( g_wnd, ( "Could not delete (is the game using it right now?):" + failed ).c_str(), "Precompile Shaders", MB_OK | MB_ICONERROR );
 }
 
 // a map's two tick cells
@@ -789,7 +838,6 @@ static void FillList()
 		ShowTicks( (int)i );
 		SetRow( (int)i, COL_SOURCE, g_maps[i].source );
 		SetRow( (int)i, COL_STATUS, StatusOf( g_maps[i] ) );
-		SetRow( (int)i, COL_DELETE, DeleteText( g_maps[i] ) );
 	}
 	char text[256];
 	snprintf( text, sizeof( text ), "%d maps found. Baked files go to %s\\EternalJK\\maps", (int)g_maps.size(), g_game.c_str() );
@@ -1003,9 +1051,9 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		g_list = make( WC_LISTVIEWA, "", LVS_REPORT | LVS_SHOWSELALWAYS, ID_LIST, WS_EX_CLIENTEDGE );
 		SetWindowTheme( ListView_GetHeader( g_list ), L"", L"" );
 		ListView_SetExtendedListViewStyle( g_list, LVS_EX_FULLROWSELECT );
-		const char *cols[] = { "Map", "High spec", "Low spec", "Found in", "Baked", "Delete" };
-		const int widths[] = { 220, 70, 70, 140, 300, 120 };
-		for ( int i = 0; i < 6; i++ ) {
+		const char *cols[] = { "Map", "High spec", "Low spec", "Found in", "Baked" };
+		const int widths[] = { 220, 70, 70, 140, 420 };
+		for ( int i = 0; i < 5; i++ ) {
 			LVCOLUMNA c = {};
 			c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
 			c.fmt = ( i == COL_HIGH || i == COL_LOW ) ? LVCFMT_CENTER : LVCFMT_LEFT;
@@ -1018,13 +1066,45 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		SendMessageA( g_progress, PBM_SETRANGE32, 0, 1000 );
 		g_all = make( "BUTTON", "All", BS_PUSHBUTTON, ID_ALL );
 		g_none = make( "BUTTON", "None", BS_PUSHBUTTON, ID_NONE );
-		g_mode = make( "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL, ID_MODE );
-		for ( const char *s : { "High spec", "Low spec", "Both" } )
-			SendMessageA( g_mode, CB_ADDSTRING, 0, (LPARAM)s );
-		SendMessageA( g_mode, CB_SETCURSEL, 2, 0 );
 		g_settings = make( "BUTTON", "Settings", BS_PUSHBUTTON, ID_SETTINGS );
+		g_delete = make( "BUTTON", "Delete", BS_PUSHBUTTON, ID_DELETE );
+		g_eqbake = make( "BUTTON", "EQ bake", BS_PUSHBUTTON, ID_EQBAKE );
 		g_prebake = make( "BUTTON", "Prebake", BS_DEFPUSHBUTTON, ID_PREBAKE );
 		g_exit = make( "BUTTON", "Exit", BS_PUSHBUTTON, ID_EXIT );
+
+		// the yellow hover tips of Windows 95: after a moment over a button or box
+		g_tips = CreateWindowExA( WS_EX_TOPMOST, TOOLTIPS_CLASSA, NULL, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+			CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, wnd, NULL, NULL, NULL );
+		SetWindowTheme( g_tips, L"", L"" );
+		SendMessageA( g_tips, WM_SETFONT, (WPARAM)font, TRUE );
+		SendMessageA( g_tips, TTM_SETMAXTIPWIDTH, 0, 340 );
+		SendMessageA( g_tips, TTM_SETTIPBKCOLOR, RGB( 255, 255, 225 ), 0 );	// the pale yellow of Windows 95
+		SendMessageA( g_tips, TTM_SETTIPTEXTCOLOR, RGB( 0, 0, 0 ), 0 );
+		SendMessageA( g_tips, TTM_SETDELAYTIME, TTDT_INITIAL, 700 );
+		SendMessageA( g_tips, TTM_SETDELAYTIME, TTDT_AUTOPOP, 20000 );
+		auto tip = [&]( HWND h, const char *text ) {
+			TOOLINFOA ti = {};
+			ti.cbSize = TTTOOLINFOA_V2_SIZE;
+			ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+			ti.hwnd = wnd;
+			ti.uId = (UINT_PTR)h;
+			ti.lpszText = (LPSTR)text;
+			SendMessageA( g_tips, TTM_ADDTOOLA, 0, (LPARAM)&ti );
+		};
+		tip( g_list, "Every map the game can load. Click a High spec or Low spec box to tick it, "
+			"or the column's title to tick the whole column. The ticks say what Prebake, EQ bake and Delete work on." );
+		tip( g_all, "Ticks High spec and Low spec for every map (maps made for rend2 are left out)." );
+		tip( g_none, "Unticks everything." );
+		tip( g_settings, "Options: close to tray, so closing the window keeps it baking in the notification area." );
+		tip( g_delete, "Moves the ticked bakes to the Recycle Bin: High spec ticked deletes the high spec file, "
+			"Low spec the low spec file. Asks first." );
+		tip( g_eqbake, "Extreme quality bake of the ticked maps: four times the rays and the deepest bounces, "
+			"at resolution scale 12 or more. Takes hours - for maps you ship or put up for download. "
+			"The game uses these bakes whatever the player's quality settings." );
+		tip( g_prebake, "Bakes the ticked maps with your game settings (eternaljk.cfg), so they load with "
+			"their new lighting right away. The computer stays awake while it bakes." );
+		tip( g_exit, "Closes the program. While baking it is Stop: ends the bake that is running." );
+		tip( g_progress, "How far the whole bake is, over all the ticked maps." );
 		return 0;
 	}
 	case WM_SIZE:
@@ -1032,7 +1112,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		return 0;
 	case WM_GETMINMAXINFO: {
 		MINMAXINFO *mm = (MINMAXINFO *)lp;
-		mm->ptMinTrackSize.x = 560;
+		mm->ptMinTrackSize.x = 660;
 		mm->ptMinTrackSize.y = 300;
 		// maximized: the work area of the window's screen, not over the taskbar
 		MONITORINFO mi = { sizeof( mi ) };
@@ -1047,18 +1127,24 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 	case WM_COMMAND:
 		switch ( LOWORD( wp ) ) {
 		case ID_PREBAKE:
-			StartPrebake();
+			StartPrebake( false );
+			return 0;
+		case ID_EQBAKE:
+			StartPrebake( true );
+			return 0;
+		case ID_DELETE:
+			if ( !g_worker )
+				DeleteTicked();
 			return 0;
 		case ID_ALL:
 		case ID_NONE:
 		{
-			// "All" ticks every map as the High / Low / Both box says, leaving rend2 maps
-			// out (the game wouldn't use their DevoGI lighting); "None" clears everything
-			const int mode = (int)SendMessageA( g_mode, CB_GETCURSEL, 0, 0 );		// 0 high, 1 low, 2 both
+			// "All" ticks both for every map, leaving rend2 maps out (the game wouldn't
+			// use their DevoGI lighting); "None" clears everything
 			const bool all = LOWORD( wp ) == ID_ALL;
 			for ( size_t i = 0; i < g_maps.size(); i++ ) {
 				const bool on = all && !g_maps[i].rend2;
-				SetTicks( (int)i, on && mode != 1, on && mode != 0 );
+				SetTicks( (int)i, on, on );
 			}
 			return 0;
 		}
@@ -1124,18 +1210,6 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 					SetTicks( hit.iItem, !g_tickHigh[hit.iItem], g_tickLow[hit.iItem] != 0 );
 				else if ( hit.iSubItem == COL_LOW )
 					SetTicks( hit.iItem, g_tickHigh[hit.iItem] != 0, !g_tickLow[hit.iItem] );
-				else if ( hit.iSubItem == COL_DELETE && nh->code == NM_CLICK ) {
-					// "delete low | high": left of the "|" is low, right of it high
-					// (the cell's text starts a few pixels in)
-					const MapEntry &m = g_maps[hit.iItem];
-					const bool high = FileExists( OutputName( m, true ) ), low = FileExists( OutputName( m, false ) );
-					RECT cell;
-					ListView_GetSubItemRect( g_list, hit.iItem, COL_DELETE, LVIR_BOUNDS, &cell );
-					if ( high && low )
-						DeleteBake( hit.iItem, hit.pt.x >= cell.left + 6 + ListView_GetStringWidth( g_list, "delete low |" ) - 2 );
-					else if ( high || low )
-						DeleteBake( hit.iItem, high );
-				}
 			}
 			return 0;
 		}
@@ -1163,8 +1237,6 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 	}
 	case WM_BAKE_ROW:
 		SetRow( (int)wp, COL_STATUS, (char *)lp );
-		if ( (size_t)wp < g_maps.size() )
-			SetRow( (int)wp, COL_DELETE, DeleteText( g_maps[wp] ) );
 		ListView_EnsureVisible( g_list, (int)wp, FALSE );
 		free( (void *)lp );
 		return 0;
@@ -1224,7 +1296,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 				const int c = i < g_changed.size() ? g_changed[i] : 0;
 				SetTicks( (int)i, ( c & 1 ) != 0, ( c & 2 ) != 0 );
 			}
-			StartPrebake();
+			StartPrebake( false );
 		}
 		return 0;
 	}
@@ -1232,6 +1304,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		WaitForSingleObject( g_worker, INFINITE );
 		CloseHandle( g_worker );
 		g_worker = NULL;
+		StayAwake( false );
 		SetBusy( false );
 		SendMessageA( g_progress, PBM_SETPOS, g_cancel ? 0 : 1000, 0 );
 		SetWindowTextA( g_status, g_cancel ? "Stopped." : "Done. Start the game - the maps load with their new lighting right away." );
