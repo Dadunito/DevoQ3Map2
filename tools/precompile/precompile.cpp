@@ -10,7 +10,7 @@ game, so nobody has to sit through a bake while a map loads.
   - It lists every map it finds: inside the pk3 files in base/ and EternalJK/
     (the original game, and any map pack someone downloaded) and loose .bsp
     files in their maps/ folders.
-  - Tick High spec and/or Low spec for the maps you want and press Prebake, or
+  - Tick High spec and/or Low spec for the maps you want and press Bake, or
     EQ bake for extreme quality (hours per map: for maps you ship or put up for
     download), or Fast bake for a quick preview to try changes out. The game uses
     EQ and fast bakes whatever the player's quality settings.
@@ -570,7 +570,7 @@ static std::vector<Job> g_jobs;
 /*
 Every map has two ticks of its own: High spec and Low spec (the list's second and
 third column). Click a cell to tick or untick it, or a column's header for the whole
-column; All ticks both for every map, None clears all. The ticks say what Prebake,
+column; All ticks both for every map, None clears all. The ticks say what Bake,
 EQ bake and Delete work on.
 */
 enum { COL_MAP, COL_HIGH, COL_LOW, COL_SOURCE, COL_STATUS };
@@ -710,7 +710,7 @@ static void StartPrebake( int kind )
 		if ( g_tickHigh[i] || g_tickLow[i] )
 			g_jobs.push_back( { (int)i, g_maps[i], g_tickHigh[i] != 0, g_tickLow[i] != 0 } );
 	if ( g_jobs.empty() ) {
-		MessageBoxA( g_wnd, "Tick High spec or Low spec (or both) for the maps you want to prebake first.", "Precompile Shaders", MB_OK | MB_ICONINFORMATION );
+		MessageBoxA( g_wnd, "Tick High spec or Low spec (or both) for the maps you want to bake first.", "Precompile Shaders", MB_OK | MB_ICONINFORMATION );
 		return;
 	}
 	if ( kind == BAKE_EXTREME ) {
@@ -751,6 +751,17 @@ static void Layout( int w, int h )
 	MoveWindow( g_eqbake, w - 315, h - 44, 95, 30, TRUE );
 	MoveWindow( g_prebake, w - 210, h - 44, 95, 30, TRUE );
 	MoveWindow( g_exit, w - 105, h - 44, 95, 30, TRUE );
+
+	// the last column ("Baked") takes the rest of the list's width, so the columns always
+	// fit: no sideways scrollbar, and no empty square where it met the vertical one
+	if ( g_list ) {
+		RECT rc;
+		GetClientRect( g_list, &rc );
+		int used = 0;
+		for ( int c = 0; c < COL_STATUS; c++ )
+			used += ListView_GetColumnWidth( g_list, c );
+		ListView_SetColumnWidth( g_list, COL_STATUS, ( std::max )( 120, (int)( rc.right - rc.left ) - used ) );
+	}
 }
 
 /*
@@ -1074,7 +1085,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		g_delete = make( "BUTTON", "Delete", BS_PUSHBUTTON, ID_DELETE );
 		g_fastbake = make( "BUTTON", "Fast bake", BS_PUSHBUTTON, ID_FASTBAKE );
 		g_eqbake = make( "BUTTON", "EQ bake", BS_PUSHBUTTON, ID_EQBAKE );
-		g_prebake = make( "BUTTON", "Prebake", BS_DEFPUSHBUTTON, ID_PREBAKE );
+		g_prebake = make( "BUTTON", "Bake", BS_DEFPUSHBUTTON, ID_PREBAKE );
 		g_exit = make( "BUTTON", "Exit", BS_PUSHBUTTON, ID_EXIT );
 
 		// the yellow hover tips of Windows 95: after a moment over a button or box
@@ -1097,7 +1108,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			SendMessageA( g_tips, TTM_ADDTOOLA, 0, (LPARAM)&ti );
 		};
 		tip( g_list, "Every map the game can load. Click a High spec or Low spec box to tick it, "
-			"or the column's title to tick the whole column. The ticks say what Prebake, EQ bake and Delete work on." );
+			"or the column's title to tick the whole column. The ticks say what Bake, Fast bake, EQ bake and Delete work on." );
 		tip( g_all, "Ticks High spec and Low spec for every map (maps made for rend2 are left out)." );
 		tip( g_none, "Unticks everything." );
 		tip( g_settings, "Options: close to tray, so closing the window keeps it baking in the notification area." );
@@ -1105,7 +1116,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			"Low spec the low spec file. Asks first." );
 		tip( g_fastbake, "Quick preview bake of the ticked maps to try changes out: few rays and bounces at a low "
 			"resolution - minutes instead of an hour, the light a bit noisier and softer. The game uses it whatever "
-			"your quality settings, until Prebake or EQ bake replaces it." );
+			"your quality settings, until Bake or EQ bake replaces it." );
 		tip( g_eqbake, "Extreme quality bake of the ticked maps: four times the rays and the deepest bounces, "
 			"at resolution scale 12 or more. Takes hours - for maps you ship or put up for download. "
 			"The game uses these bakes whatever the player's quality settings." );
@@ -1323,7 +1334,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			g_tray.uFlags = NIF_INFO | NIF_TIP;
 			snprintf( g_tray.szTip, sizeof( g_tray.szTip ), "Precompile Shaders - %s", g_cancel ? "stopped" : "done" );
 			snprintf( g_tray.szInfoTitle, sizeof( g_tray.szInfoTitle ), "Precompile Shaders" );
-			snprintf( g_tray.szInfo, sizeof( g_tray.szInfo ), "%s", g_cancel ? "The bake was stopped." : "Prebake done. The maps load with their new lighting right away." );
+			snprintf( g_tray.szInfo, sizeof( g_tray.szInfo ), "%s", g_cancel ? "The bake was stopped." : "Bake done. The maps load with their new lighting right away." );
 			g_tray.dwInfoFlags = NIIF_INFO;
 			Shell_NotifyIconA( NIM_MODIFY, &g_tray );
 		}
@@ -1392,6 +1403,12 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE, LPSTR, int show )
 		WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
 		( GetSystemMetrics( SM_CXSCREEN ) - 960 ) / 2, ( GetSystemMetrics( SM_CYSCREEN ) - 560 ) / 2, 960, 560, NULL, NULL, inst, NULL );
 	FillList();
+	{
+		// once the list is filled it has its vertical scrollbar: fit the columns again
+		RECT rc;
+		GetClientRect( g_wnd, &rc );
+		Layout( rc.right - rc.left, rc.bottom - rc.top );
+	}
 	ShowWindow( g_wnd, show );
 	g_changed.assign( g_maps.size(), 0 );
 	if ( FileExists( g_compiler ) )
