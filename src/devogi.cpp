@@ -386,6 +386,7 @@ int DevoGIMain( int argc, char **argv ){
 	int maxScale = 16;	// the game also limits this by its GPU's texture size (128 * scale per page)
 	bool checkOnly = false;	// -check: only tell whether the existing file still fits
 	bool extreme = false;	// -extreme: an EQ bake (see help)
+	bool fast = false;		// -fast: a quick preview bake (see help)
 
 	// main() passes every argument; ours are the ones between "-devogi" and the map
 	int i = 1;
@@ -431,6 +432,7 @@ int DevoGIMain( int argc, char **argv ){
 		else if ( !Q_stricmp( a, "-nogpu" ) ) settings.gpu = 0;
 		else if ( !Q_stricmp( a, "-gpudirect" ) ) DG_SetGpuDirect( true );
 		else if ( !Q_stricmp( a, "-extreme" ) ) extreme = true;
+		else if ( !Q_stricmp( a, "-fast" ) ) fast = true;
 		else if ( !Q_stricmp( a, "-maxscale" ) ) maxScale = atoi( next() );
 		else if ( !Q_stricmp( a, "-out" ) ) strcpy( outPath, ExpandArg( next() ) );
 		else if ( !Q_stricmp( a, "-check" ) ) checkOnly = true;
@@ -438,6 +440,17 @@ int DevoGIMain( int argc, char **argv ){
 	}
 
 	/* EQ bake: extreme quality, whatever the other options say */
+	/* fast preview: few rays and bounces at a low resolution, minutes instead of an
+	   hour, to try changes out; the game takes it like an EQ bake, whatever its
+	   own quality settings, until a real bake replaces it */
+	if ( fast && !extreme ) {
+		settings.rays = 32;
+		settings.bounces = 4;
+		settings.liveBounces = 8;
+		settings.scale = 4;
+		Sys_Printf( "DevoGI: fast preview bake: %d rays, %d bounces, %d live bounces, scale %d\n",
+			settings.rays, settings.bounces, settings.liveBounces, settings.scale );
+	}
 	if ( extreme ) {
 		settings.rays = ( std::max )( settings.rays * 4, 512 );
 		settings.bounces = ( std::max )( settings.bounces, 16 );
@@ -564,7 +577,7 @@ int DevoGIMain( int argc, char **argv ){
 	}
 
 	// an EQ bake gets the key the game takes whatever its quality settings
-	const uint64_t key = extreme ? DG_ExtremeSettingsHash( settings ) : DG_SettingsHash( settings, scale );
+	const uint64_t key = ( extreme || fast ) ? DG_ExtremeSettingsHash( settings ) : DG_SettingsHash( settings, scale );
 	const std::vector<uint8_t> file = DG_WriteCache( DG_BspHash( bsp.data() ), key, result );
 	DevoGI_MakeFolders( outPath );
 	FILE *f = fopen( outPath, "wb" );
