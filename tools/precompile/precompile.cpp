@@ -12,7 +12,8 @@ game, so nobody has to sit through a bake while a map loads.
     files in their maps/ folders.
   - Tick High spec and/or Low spec for the maps you want and press Prebake, or
     EQ bake for extreme quality (hours per map: for maps you ship or put up for
-    download - the game uses those bakes whatever the player's quality settings).
+    download), or Fast bake for a quick preview to try changes out. The game uses
+    EQ and fast bakes whatever the player's quality settings.
     Delete moves the ticked bakes to the Recycle Bin.
     The maps are baked one after the other into EternalJK/maps/, with exactly
     the settings from EternalJK/eternaljk.cfg, so the game picks the files up
@@ -352,7 +353,7 @@ static std::string CompilerSettings( const std::map<std::string, std::string> &c
 // ---------------------------------------------------------------------------
 
 enum {
-	ID_LIST = 100, ID_DELETE, ID_EQBAKE, ID_PREBAKE, ID_EXIT, ID_ALL, ID_NONE, ID_STATUS, ID_SETTINGS,
+	ID_LIST = 100, ID_DELETE, ID_FASTBAKE, ID_EQBAKE, ID_PREBAKE, ID_EXIT, ID_ALL, ID_NONE, ID_STATUS, ID_SETTINGS,
 	ID_SET_TRAY, ID_TRAY_OPEN, ID_TRAY_EXIT, ID_PROGRESS,
 	WM_TRAY = WM_APP + 50,		// the tray icon was clicked (lParam = the mouse message)
 	WM_BAKE_ROW = WM_APP + 1,	// wParam = row, lParam = new status text (heap, freed by the UI)
@@ -364,8 +365,9 @@ enum {
 	WM_BAKE_PROGRESS,			// wParam = the whole prebake's progress, 0 .. 1000
 };
 
-static HWND g_wnd, g_list, g_delete, g_eqbake, g_prebake, g_exit, g_all, g_none, g_status, g_settings, g_progress, g_tips;
-static bool g_extreme;		// the bake that is running is an EQ bake
+static HWND g_wnd, g_list, g_delete, g_fastbake, g_eqbake, g_prebake, g_exit, g_all, g_none, g_status, g_settings, g_progress, g_tips;
+enum { BAKE_NORMAL, BAKE_EXTREME, BAKE_FAST };
+static int g_kind;			// the kind of bake that is running
 
 /*
 The progress bar covers the whole prebake: every map and spec is one step, and the
@@ -496,7 +498,7 @@ static bool BakeOne( const MapEntry &m, bool live, const std::string &settings )
 		CreateDirectoryA( out.substr( 0, i ).c_str(), NULL );
 
 	std::string cmd = "\"" + g_compiler + "\" -game ja -fs_basepath \"" + g_game + "\" -fs_game EternalJK -devogi"
-		+ ( live ? " -live" : "" ) + settings + ( g_extreme ? " -extreme" : "" ) + " -out \"" + out + "\" " + m.bsp;
+		+ ( live ? " -live" : "" ) + settings + ( g_kind == BAKE_EXTREME ? " -extreme" : g_kind == BAKE_FAST ? " -fast" : "" ) + " -out \"" + out + "\" " + m.bsp;
 
 	// the compiler's output comes back through a pipe, so the window can show its progress
 	SECURITY_ATTRIBUTES sa = { sizeof( sa ), NULL, TRUE };
@@ -589,12 +591,12 @@ static DWORD WINAPI Worker( LPVOID )
 		const bool doLow = job.low;
 		bool ok = true;
 		if ( doHigh && !g_cancel ) {
-			PostText( WM_BAKE_ROW, job.row, g_extreme ? "EQ baking high spec (extreme quality, takes hours)..." : "baking high spec..." );
+			PostText( WM_BAKE_ROW, job.row, g_kind == BAKE_EXTREME ? "EQ baking high spec (extreme quality, takes hours)..." : g_kind == BAKE_FAST ? "fast baking high spec (preview)..." : "baking high spec..." );
 			ok = BakeOne( job.map, true, settings ) && ok;
 			g_stepsDone++;
 		}
 		if ( doLow && !g_cancel ) {
-			PostText( WM_BAKE_ROW, job.row, g_extreme ? "EQ baking low spec (extreme quality, takes hours)..." : "baking low spec..." );
+			PostText( WM_BAKE_ROW, job.row, g_kind == BAKE_EXTREME ? "EQ baking low spec (extreme quality, takes hours)..." : g_kind == BAKE_FAST ? "fast baking low spec (preview)..." : "baking low spec..." );
 			ok = BakeOne( job.map, false, settings ) && ok;
 			g_stepsDone++;
 		}
@@ -685,6 +687,7 @@ static void SetBusy( bool busy )
 {
 	EnableWindow( g_prebake, !busy );
 	EnableWindow( g_eqbake, !busy );
+	EnableWindow( g_fastbake, !busy );
 	EnableWindow( g_delete, !busy );
 	EnableWindow( g_all, !busy );
 	EnableWindow( g_none, !busy );
@@ -700,7 +703,7 @@ static void StayAwake( bool on )
 	SetThreadExecutionState( on ? ( ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED ) : ES_CONTINUOUS );
 }
 
-static void StartPrebake( bool extreme )
+static void StartPrebake( int kind )
 {
 	g_jobs.clear();
 	for ( size_t i = 0; i < g_maps.size() && i < g_tickHigh.size(); i++ )
@@ -710,7 +713,7 @@ static void StartPrebake( bool extreme )
 		MessageBoxA( g_wnd, "Tick High spec or Low spec (or both) for the maps you want to prebake first.", "Precompile Shaders", MB_OK | MB_ICONINFORMATION );
 		return;
 	}
-	if ( extreme ) {
+	if ( kind == BAKE_EXTREME ) {
 		std::string list;
 		for ( size_t k = 0; k < g_jobs.size() && k < 12; k++ )
 			list += "\n" + g_jobs[k].map.bsp + ( g_jobs[k].high && g_jobs[k].low ? "  (high + low)" : g_jobs[k].high ? "  (high)" : "  (low)" );
@@ -729,7 +732,7 @@ static void StartPrebake( bool extreme )
 	}
 	StopChecker();		// the check and a bake don't run side by side
 	g_cancel = 0;
-	g_extreme = extreme;
+	g_kind = kind;
 	StayAwake( true );
 	SetBusy( true );
 	g_worker = CreateThread( NULL, 0, Worker, NULL, 0, NULL );
@@ -742,8 +745,9 @@ static void Layout( int w, int h )
 	MoveWindow( g_progress, 10, h - 72, w - 20, 18, TRUE );
 	MoveWindow( g_all, 10, h - 44, 80, 30, TRUE );
 	MoveWindow( g_none, 95, h - 44, 80, 30, TRUE );
-	MoveWindow( g_settings, w - 525, h - 44, 95, 30, TRUE );
-	MoveWindow( g_delete, w - 420, h - 44, 95, 30, TRUE );
+	MoveWindow( g_settings, w - 630, h - 44, 95, 30, TRUE );
+	MoveWindow( g_delete, w - 525, h - 44, 95, 30, TRUE );
+	MoveWindow( g_fastbake, w - 420, h - 44, 95, 30, TRUE );
 	MoveWindow( g_eqbake, w - 315, h - 44, 95, 30, TRUE );
 	MoveWindow( g_prebake, w - 210, h - 44, 95, 30, TRUE );
 	MoveWindow( g_exit, w - 105, h - 44, 95, 30, TRUE );
@@ -1068,6 +1072,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		g_none = make( "BUTTON", "None", BS_PUSHBUTTON, ID_NONE );
 		g_settings = make( "BUTTON", "Settings", BS_PUSHBUTTON, ID_SETTINGS );
 		g_delete = make( "BUTTON", "Delete", BS_PUSHBUTTON, ID_DELETE );
+		g_fastbake = make( "BUTTON", "Fast bake", BS_PUSHBUTTON, ID_FASTBAKE );
 		g_eqbake = make( "BUTTON", "EQ bake", BS_PUSHBUTTON, ID_EQBAKE );
 		g_prebake = make( "BUTTON", "Prebake", BS_DEFPUSHBUTTON, ID_PREBAKE );
 		g_exit = make( "BUTTON", "Exit", BS_PUSHBUTTON, ID_EXIT );
@@ -1098,6 +1103,9 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		tip( g_settings, "Options: close to tray, so closing the window keeps it baking in the notification area." );
 		tip( g_delete, "Moves the ticked bakes to the Recycle Bin: High spec ticked deletes the high spec file, "
 			"Low spec the low spec file. Asks first." );
+		tip( g_fastbake, "Quick preview bake of the ticked maps to try changes out: few rays and bounces at a low "
+			"resolution - minutes instead of an hour, the light a bit noisier and softer. The game uses it whatever "
+			"your quality settings, until Prebake or EQ bake replaces it." );
 		tip( g_eqbake, "Extreme quality bake of the ticked maps: four times the rays and the deepest bounces, "
 			"at resolution scale 12 or more. Takes hours - for maps you ship or put up for download. "
 			"The game uses these bakes whatever the player's quality settings." );
@@ -1112,7 +1120,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		return 0;
 	case WM_GETMINMAXINFO: {
 		MINMAXINFO *mm = (MINMAXINFO *)lp;
-		mm->ptMinTrackSize.x = 660;
+		mm->ptMinTrackSize.x = 760;
 		mm->ptMinTrackSize.y = 300;
 		// maximized: the work area of the window's screen, not over the taskbar
 		MONITORINFO mi = { sizeof( mi ) };
@@ -1127,10 +1135,13 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 	case WM_COMMAND:
 		switch ( LOWORD( wp ) ) {
 		case ID_PREBAKE:
-			StartPrebake( false );
+			StartPrebake( BAKE_NORMAL );
+			return 0;
+		case ID_FASTBAKE:
+			StartPrebake( BAKE_FAST );
 			return 0;
 		case ID_EQBAKE:
-			StartPrebake( true );
+			StartPrebake( BAKE_EXTREME );
 			return 0;
 		case ID_DELETE:
 			if ( !g_worker )
@@ -1296,7 +1307,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 				const int c = i < g_changed.size() ? g_changed[i] : 0;
 				SetTicks( (int)i, ( c & 1 ) != 0, ( c & 2 ) != 0 );
 			}
-			StartPrebake( false );
+			StartPrebake( BAKE_NORMAL );
 		}
 		return 0;
 	}
