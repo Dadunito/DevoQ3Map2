@@ -738,6 +738,294 @@ static void StartPrebake( int kind )
 	g_worker = CreateThread( NULL, 0, Worker, NULL, 0, NULL );
 }
 
+/*
+The list's vertical scrollbar. Windows 11 draws the classic one with its parts in the
+wrong order (the slider over the arrow buttons, the arrows over the list's border), so
+a Windows 95 scrollbar of our own lies over it and scrolls the list.
+*/
+static HWND g_sb;
+static WNDPROC g_listProc;
+enum { SB_PART_NONE, SB_PART_UP, SB_PART_DOWN, SB_PART_PAGEUP, SB_PART_PAGEDOWN, SB_PART_THUMB };
+static int g_sbPart;			// the part being pressed
+static bool g_sbIn;				// the mouse is still over the pressed part
+static int g_sbGrab;			// where the slider was grabbed, pixels from its top
+static RECT g_sbRect;			// where the bar was put last, in the window
+static SCROLLINFO g_sbInfo;		// what it showed last
+
+struct sbGeom_t {
+	int w, h, arrow, top, len;
+	SCROLLINFO si;
+	bool active;
+};
+
+static sbGeom_t SbGeom()
+{
+	sbGeom_t g = {};
+	RECT rc;
+	GetClientRect( g_sb, &rc );
+	g.w = rc.right;
+	g.h = rc.bottom;
+	g.arrow = ( std::min )( g.w, g.h / 2 );
+	g.si.cbSize = sizeof( g.si );
+	g.si.fMask = SIF_ALL;
+	GetScrollInfo( g_list, SB_VERT, &g.si );
+	const int range = g.si.nMax - g.si.nMin + 1;
+	const int track = g.h - 2 * g.arrow;
+	g.active = g.si.nPage > 0 && (int)g.si.nPage < range && track >= 8;
+	if ( g.active ) {
+		g.len = ( std::min )( track, ( std::max )( 8, MulDiv( track, (int)g.si.nPage, range ) ) );
+		const int span = range - (int)g.si.nPage;
+		g.top = g.arrow + ( span > 0 ? MulDiv( track - g.len, g.si.nPos - g.si.nMin, span ) : 0 );
+	}
+	return g;
+}
+
+static int SbPartAt( const sbGeom_t &g, int y )
+{
+	if ( y < g.arrow ) return SB_PART_UP;
+	if ( y >= g.h - g.arrow ) return SB_PART_DOWN;
+	if ( !g.active ) return SB_PART_NONE;
+	if ( y < g.top ) return SB_PART_PAGEUP;
+	if ( y >= g.top + g.len ) return SB_PART_PAGEDOWN;
+	return SB_PART_THUMB;
+}
+
+// scrolls the list so its top row is 'pos'
+static void SbScrollTo( int pos )
+{
+	SCROLLINFO si = { sizeof( si ), SIF_ALL };
+	GetScrollInfo( g_list, SB_VERT, &si );
+	pos = ( std::max )( si.nMin, ( std::min )( pos, si.nMax - (int)si.nPage + 1 ) );
+	if ( pos == si.nPos )
+		return;
+	RECT ir = {};
+	int rowH = 16;
+	if ( ListView_GetItemRect( g_list, 0, &ir, LVIR_BOUNDS ) && ir.bottom > ir.top )
+		rowH = ir.bottom - ir.top;
+	ListView_Scroll( g_list, 0, ( pos - si.nPos ) * rowH );
+}
+
+static void SbStep()
+{
+	const sbGeom_t g = SbGeom();
+	if ( !g_sbIn )
+		return;
+	switch ( g_sbPart ) {
+	case SB_PART_UP: SbScrollTo( g.si.nPos - 1 ); break;
+	case SB_PART_DOWN: SbScrollTo( g.si.nPos + 1 ); break;
+	case SB_PART_PAGEUP: SbScrollTo( g.si.nPos - ( std::max )( 1, (int)g.si.nPage ) ); break;
+	case SB_PART_PAGEDOWN: SbScrollTo( g.si.nPos + ( std::max )( 1, (int)g.si.nPage ) ); break;
+	}
+}
+
+// the list's sunken border: Windows draws the arrows of its own scrollbar over it
+static void ListBorder()
+{
+	RECT r;
+	GetWindowRect( g_list, &r );
+	OffsetRect( &r, -r.left, -r.top );
+	HDC dc = GetWindowDC( g_list );
+	DrawEdge( dc, &r, EDGE_SUNKEN, BF_RECT );
+	ReleaseDC( g_list, dc );
+}
+
+// follows the list's own scrollbar: where it is, whether it is shown, where it stands
+static void SbSync()
+{
+	if ( !g_sb || !g_list )
+		return;
+	SCROLLBARINFO sbi = { sizeof( sbi ) };
+	const bool shown = GetScrollBarInfo( g_list, OBJID_VSCROLL, &sbi ) && !( sbi.rgstate[0] & ( STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_OFFSCREEN ) )
+		&& sbi.rcScrollBar.right > sbi.rcScrollBar.left;
+	if ( !shown ) {
+		if ( IsWindowVisible( g_sb ) )
+			ShowWindow( g_sb, SW_HIDE );
+		return;
+	}
+	RECT r = sbi.rcScrollBar;
+	MapWindowPoints( NULL, GetParent( g_sb ), (POINT *)&r, 2 );
+	if ( !EqualRect( &r, &g_sbRect ) || !IsWindowVisible( g_sb ) ) {
+		g_sbRect = r;
+		SetWindowPos( g_sb, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW );
+		InvalidateRect( g_sb, NULL, FALSE );
+	}
+	SCROLLINFO si = { sizeof( si ), SIF_ALL };
+	GetScrollInfo( g_list, SB_VERT, &si );
+	if ( si.nMin != g_sbInfo.nMin || si.nMax != g_sbInfo.nMax || si.nPage != g_sbInfo.nPage || si.nPos != g_sbInfo.nPos ) {
+		g_sbInfo = si;
+		InvalidateRect( g_sb, NULL, FALSE );
+		ListBorder();		// Windows has just drawn its scrollbar again
+	}
+}
+
+static LRESULT CALLBACK ListProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
+{
+	const LRESULT r = CallWindowProcA( g_listProc, wnd, msg, wp, lp );
+	if ( msg == WM_NCPAINT )
+		ListBorder();
+	static bool inside;
+	if ( !inside && msg != WM_NCDESTROY ) {
+		inside = true;
+		SbSync();
+		inside = false;
+	}
+	return r;
+}
+
+static void SbArrow( HDC dc, const RECT &b, bool up, bool pressed, bool enabled )
+{
+	const int n = ( std::max )( 2, (int)( b.right - b.left ) / 4 );		// rows: 1, 3, 5, 7 wide at 17 pixels
+	const int cx = ( b.left + b.right ) / 2 + ( pressed ? 1 : 0 );
+	const int top = ( b.top + b.bottom - n ) / 2 + ( pressed ? 1 : 0 );
+	auto draw = [&]( int dx, int dy, int colour ) {
+		for ( int i = 0; i < n; i++ ) {
+			const int row = up ? i : n - 1 - i;
+			RECT l = { cx - i + dx, top + row + dy, cx + i + 1 + dx, top + row + 1 + dy };
+			FillRect( dc, &l, GetSysColorBrush( colour ) );
+		}
+	};
+	if ( enabled )
+		draw( 0, 0, COLOR_BTNTEXT );
+	else {
+		draw( 1, 1, COLOR_BTNHIGHLIGHT );		// greyed, engraved like Windows 95
+		draw( 0, 0, COLOR_BTNSHADOW );
+	}
+}
+
+static void SbButton( HDC dc, RECT b, bool up, bool pressed, bool enabled )
+{
+	FillRect( dc, &b, GetSysColorBrush( COLOR_BTNFACE ) );
+	if ( pressed )
+		FrameRect( dc, &b, GetSysColorBrush( COLOR_BTNSHADOW ) );
+	else
+		DrawEdge( dc, &b, EDGE_RAISED, BF_RECT );
+	SbArrow( dc, b, up, pressed, enabled );
+}
+
+static void SbPaint( HWND wnd )
+{
+	PAINTSTRUCT ps;
+	HDC wdc = BeginPaint( wnd, &ps );
+	const sbGeom_t g = SbGeom();
+	HDC dc = CreateCompatibleDC( wdc );
+	HBITMAP bmp = CreateCompatibleBitmap( wdc, ( std::max )( 1, g.w ), ( std::max )( 1, g.h ) );
+	HGDIOBJ old = SelectObject( dc, bmp );
+
+	// the track: the checkered grey and white of Windows 95, black and grey where pressed
+	static const WORD dots[8] = { 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa };
+	HBITMAP pat = CreateBitmap( 8, 8, 1, 1, dots );
+	HBRUSH checker = CreatePatternBrush( pat );
+	auto track = [&]( int y0, int y1, bool pressed ) {
+		if ( y1 <= y0 )
+			return;
+		RECT t = { 0, y0, g.w, y1 };
+		SetTextColor( dc, GetSysColor( pressed ? COLOR_3DDKSHADOW : COLOR_BTNFACE ) );
+		SetBkColor( dc, GetSysColor( pressed ? COLOR_BTNSHADOW : COLOR_BTNHIGHLIGHT ) );
+		FillRect( dc, &t, checker );
+	};
+	const bool down = GetCapture() == wnd && g_sbIn;
+	if ( g.active ) {
+		track( g.arrow, g.top, down && g_sbPart == SB_PART_PAGEUP );
+		track( g.top + g.len, g.h - g.arrow, down && g_sbPart == SB_PART_PAGEDOWN );
+		RECT th = { 0, g.top, g.w, g.top + g.len };
+		FillRect( dc, &th, GetSysColorBrush( COLOR_BTNFACE ) );
+		DrawEdge( dc, &th, EDGE_RAISED, BF_RECT );
+	} else
+		track( g.arrow, g.h - g.arrow, false );
+	SbButton( dc, { 0, 0, g.w, g.arrow }, true, down && g_sbPart == SB_PART_UP, g.active );
+	SbButton( dc, { 0, g.h - g.arrow, g.w, g.h }, false, down && g_sbPart == SB_PART_DOWN, g.active );
+
+	BitBlt( wdc, 0, 0, g.w, g.h, dc, 0, 0, SRCCOPY );
+	SelectObject( dc, old );
+	DeleteObject( bmp );
+	DeleteDC( dc );
+	DeleteObject( checker );
+	DeleteObject( pat );
+	EndPaint( wnd, &ps );
+}
+
+static LRESULT CALLBACK SbProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
+{
+	switch ( msg ) {
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_PAINT:
+		SbPaint( wnd );
+		return 0;
+	case WM_LBUTTONDOWN:
+	case WM_LBUTTONDBLCLK: {
+		const sbGeom_t g = SbGeom();
+		const int y = (short)HIWORD( lp );
+		g_sbPart = SbPartAt( g, y );
+		if ( g_sbPart == SB_PART_NONE || ( !g.active && g_sbPart != SB_PART_THUMB ) ) {
+			g_sbPart = SB_PART_NONE;
+			return 0;
+		}
+		SetCapture( wnd );
+		g_sbIn = true;
+		if ( g_sbPart == SB_PART_THUMB )
+			g_sbGrab = y - g.top;
+		else {
+			SbStep();
+			SetTimer( wnd, 1, 350, NULL );		// held down: repeats, after a moment
+		}
+		InvalidateRect( wnd, NULL, FALSE );
+		return 0;
+	}
+	case WM_MOUSEMOVE: {
+		if ( GetCapture() != wnd )
+			return 0;
+		const sbGeom_t g = SbGeom();
+		const int y = (short)HIWORD( lp );
+		if ( g_sbPart == SB_PART_THUMB && g.active ) {
+			const int range = g.si.nMax - g.si.nMin + 1 - (int)g.si.nPage;
+			const int room = g.h - 2 * g.arrow - g.len;
+			const int top = ( std::max )( 0, ( std::min )( room, y - g_sbGrab - g.arrow ) );
+			if ( room > 0 )
+				SbScrollTo( g.si.nMin + ( top * range + room / 2 ) / room );
+		} else {
+			bool in;
+			if ( g_sbPart == SB_PART_PAGEUP || g_sbPart == SB_PART_PAGEDOWN ) {
+				const int x = (short)LOWORD( lp );
+				in = x >= -20 && x < g.w + 20 && y >= g.arrow && y < g.h - g.arrow;
+			} else
+				in = SbPartAt( g, y ) == g_sbPart;
+			if ( in != g_sbIn ) {
+				g_sbIn = in;
+				InvalidateRect( wnd, NULL, FALSE );
+			}
+		}
+		return 0;
+	}
+	case WM_TIMER: {
+		SetTimer( wnd, 1, 50, NULL );
+		POINT p;
+		GetCursorPos( &p );
+		ScreenToClient( wnd, &p );
+		const sbGeom_t g = SbGeom();
+		// a page step stops once the slider reaches the mouse
+		if ( ( g_sbPart == SB_PART_PAGEUP && p.y >= g.top ) || ( g_sbPart == SB_PART_PAGEDOWN && p.y < g.top + g.len ) )
+			return 0;
+		SbStep();
+		InvalidateRect( wnd, NULL, FALSE );
+		return 0;
+	}
+	case WM_LBUTTONUP:
+		if ( GetCapture() == wnd )
+			ReleaseCapture();
+		return 0;
+	case WM_CAPTURECHANGED:
+		KillTimer( wnd, 1 );
+		g_sbPart = SB_PART_NONE;
+		g_sbIn = false;
+		InvalidateRect( wnd, NULL, FALSE );
+		return 0;
+	case WM_MOUSEWHEEL:
+		return SendMessageA( g_list, msg, wp, lp );
+	}
+	return DefWindowProcA( wnd, msg, wp, lp );
+}
+
 static void Layout( int w, int h )
 {
 	MoveWindow( g_list, 10, 10, w - 20, h - 114, TRUE );
@@ -761,6 +1049,7 @@ static void Layout( int w, int h )
 		for ( int c = 0; c < COL_STATUS; c++ )
 			used += ListView_GetColumnWidth( g_list, c );
 		ListView_SetColumnWidth( g_list, COL_STATUS, ( std::max )( 120, (int)( rc.right - rc.left ) - used ) );
+		SbSync();
 	}
 }
 
@@ -1063,8 +1352,20 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			SetWindowTheme( h, L"", L"" );		// classic, whatever the system theme
 			return h;
 		};
-		g_list = make( WC_LISTVIEWA, "", LVS_REPORT | LVS_SHOWSELALWAYS, ID_LIST, WS_EX_CLIENTEDGE );
+		g_list = make( WC_LISTVIEWA, "", LVS_REPORT | LVS_SHOWSELALWAYS | WS_CLIPSIBLINGS, ID_LIST, WS_EX_CLIENTEDGE );
 		SetWindowTheme( ListView_GetHeader( g_list ), L"", L"" );
+		{
+			// our Windows 95 scrollbar, over the list's own
+			WNDCLASSA sc = {};
+			sc.lpfnWndProc = SbProc;
+			sc.style = CS_DBLCLKS;
+			sc.hInstance = GetModuleHandleA( NULL );
+			sc.hCursor = LoadCursor( NULL, IDC_ARROW );
+			sc.lpszClassName = "DevoScroll95";
+			RegisterClassA( &sc );
+			g_sb = CreateWindowExA( 0, sc.lpszClassName, "", WS_CHILD, 0, 0, 10, 10, wnd, NULL, sc.hInstance, NULL );
+			g_listProc = (WNDPROC)SetWindowLongPtrA( g_list, GWLP_WNDPROC, (LONG_PTR)ListProc );
+		}
 		ListView_SetExtendedListViewStyle( g_list, LVS_EX_FULLROWSELECT );
 		const char *cols[] = { "Map", "High spec", "Low spec", "Found in", "Baked" };
 		const int widths[] = { 220, 70, 70, 140, 420 };
