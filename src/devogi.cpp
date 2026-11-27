@@ -94,6 +94,23 @@ static long long DevoGI_FileSize( const char *path ){
 	return g_vfs.size( path );
 }
 
+// a game file's contents (the lamp models the map places, see gi_model_lamps in the core)
+static int DevoGI_ReadFile( const char *path, uint8_t **data ){
+	char *buffer = NULL;
+	const int size = g_vfs.load( path, (void**) &buffer );
+	if ( size <= 0 || !buffer ) {
+		delete[] buffer;
+		*data = NULL;
+		return -1;
+	}
+	*data = (uint8_t *) buffer;
+	return size;
+}
+
+static void DevoGI_FreeFile( uint8_t *data ){
+	delete[] (char *) data;
+}
+
 
 
 /*
@@ -499,7 +516,7 @@ int DevoGIMain( int argc, char **argv ){
 
 	static const dgHost host = {
 		DevoGI_Print, DevoGI_Milliseconds, DevoGI_LoadImage, DevoGI_FreeImage, DevoGI_ShaderText, DevoGI_Progress,
-		DevoGI_FileSize
+		DevoGI_FileSize, DevoGI_ReadFile, DevoGI_FreeFile
 	};
 	DG_SetHost( &host );
 	DevoGI_LoadShaderScripts();
