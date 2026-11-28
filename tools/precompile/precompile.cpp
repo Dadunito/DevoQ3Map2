@@ -56,6 +56,8 @@ DevoJK by Devoted, GPLv2.
 
 #pragma comment( lib, "comctl32.lib" )
 #pragma comment( lib, "uxtheme.lib" )
+#pragma comment( lib, "powrprof.lib" )
+#include <powrprof.h>
 #include <uxtheme.h>
 // (no Common Controls 6 manifest on purpose: the controls keep their classic look)
 
@@ -354,7 +356,7 @@ static std::string CompilerSettings( const std::map<std::string, std::string> &c
 
 enum {
 	ID_LIST = 100, ID_DELETE, ID_FASTBAKE, ID_EQBAKE, ID_PREBAKE, ID_EXIT, ID_ALL, ID_NONE, ID_STATUS, ID_SETTINGS,
-	ID_SET_TRAY, ID_TRAY_OPEN, ID_TRAY_EXIT, ID_PROGRESS,
+	ID_SET_TRAY, ID_TRAY_OPEN, ID_TRAY_EXIT, ID_PROGRESS, ID_SET_SLEEP, ID_SLEEP_NOW,
 	WM_TRAY = WM_APP + 50,		// the tray icon was clicked (lParam = the mouse message)
 	WM_BAKE_ROW = WM_APP + 1,	// wParam = row, lParam = new status text (heap, freed by the UI)
 	WM_BAKE_LINE,				// lParam = the compiler's latest output line (heap)
@@ -382,6 +384,13 @@ brings the window back; its menu has Open and Exit. Remembered in
 "Precompile Shaders.ini" next to the program.
 */
 static bool g_closeToTray;
+/*
+Go to sleep after the bake (Settings button): when a bake finishes, a little window
+counts down 30 seconds and then puts the computer to sleep, unless Cancel is pressed.
+(While a bake runs the computer never sleeps, see StayAwake.) Also remembered in
+"Precompile Shaders.ini".
+*/
+static bool g_sleepAfterBake;
 static bool g_inTray;
 static bool g_quitting;
 static NOTIFYICONDATAA g_tray;
@@ -394,11 +403,13 @@ static std::string SettingsFile()
 static void LoadSettings()
 {
 	g_closeToTray = GetPrivateProfileIntA( "Settings", "CloseToTray", 0, SettingsFile().c_str() ) != 0;
+	g_sleepAfterBake = GetPrivateProfileIntA( "Settings", "SleepAfterBake", 0, SettingsFile().c_str() ) != 0;
 }
 
 static void SaveSettings()
 {
 	WritePrivateProfileStringA( "Settings", "CloseToTray", g_closeToTray ? "1" : "0", SettingsFile().c_str() );
+	WritePrivateProfileStringA( "Settings", "SleepAfterBake", g_sleepAfterBake ? "1" : "0", SettingsFile().c_str() );
 }
 
 static void TrayTip( const char *text )
@@ -1183,7 +1194,8 @@ static RECT CaptionButton( HWND wnd, int which )
 	return r;
 }
 
-static void PaintFrame95( HWND wnd )
+// (a dialog - the sleep countdown - has only the close button)
+static void PaintFrame95Ex( HWND wnd, bool active, int pressed, bool dialog )
 {
 	HDC dc = GetWindowDC( wnd );
 	RECT w;
@@ -1201,28 +1213,36 @@ static void PaintFrame95( HWND wnd )
 
 	// the title bar
 	RECT cap = { K_BORDER, K_BORDER, r.right - K_BORDER, K_BORDER + K_CAPTION };
-	HBRUSH bar = CreateSolidBrush( g_active ? RGB( 0, 0, 128 ) : RGB( 128, 128, 128 ) );
+	HBRUSH bar = CreateSolidBrush( active ? RGB( 0, 0, 128 ) : RGB( 128, 128, 128 ) );
 	FillRect( dc, &cap, bar );
 	DeleteObject( bar );
 	if ( g_smallIcon )
 		DrawIconEx( dc, cap.left + 1, cap.top + 1, g_smallIcon, 16, 16, 0, NULL, DI_NORMAL );
 	char title[256];
 	GetWindowTextA( wnd, title, sizeof( title ) );
-	RECT text = { cap.left + 20, cap.top, CaptionButton( wnd, HTMINBUTTON ).left - 4, cap.bottom };
+	RECT text = { cap.left + 20, cap.top, CaptionButton( wnd, dialog ? HTCLOSE : HTMINBUTTON ).left - 4, cap.bottom };
 	SetBkMode( dc, TRANSPARENT );
-	SetTextColor( dc, g_active ? RGB( 255, 255, 255 ) : RGB( 192, 192, 192 ) );
+	SetTextColor( dc, active ? RGB( 255, 255, 255 ) : RGB( 192, 192, 192 ) );
 	HGDIOBJ old = SelectObject( dc, g_fontTitle );
 	DrawTextA( dc, title, -1, &text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX );
 	SelectObject( dc, old );
 
 	// the caption buttons
-	RECT b = CaptionButton( wnd, HTMINBUTTON );
-	DrawFrameControl( dc, &b, DFC_CAPTION, DFCS_CAPTIONMIN | ( g_pressedBtn == HTMINBUTTON ? DFCS_PUSHED : 0 ) );
-	b = CaptionButton( wnd, HTMAXBUTTON );
-	DrawFrameControl( dc, &b, DFC_CAPTION, ( IsZoomed( wnd ) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMAX ) | ( g_pressedBtn == HTMAXBUTTON ? DFCS_PUSHED : 0 ) );
+	RECT b;
+	if ( !dialog ) {
+		b = CaptionButton( wnd, HTMINBUTTON );
+		DrawFrameControl( dc, &b, DFC_CAPTION, DFCS_CAPTIONMIN | ( pressed == HTMINBUTTON ? DFCS_PUSHED : 0 ) );
+		b = CaptionButton( wnd, HTMAXBUTTON );
+		DrawFrameControl( dc, &b, DFC_CAPTION, ( IsZoomed( wnd ) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMAX ) | ( pressed == HTMAXBUTTON ? DFCS_PUSHED : 0 ) );
+	}
 	b = CaptionButton( wnd, HTCLOSE );
-	DrawFrameControl( dc, &b, DFC_CAPTION, DFCS_CAPTIONCLOSE | ( g_pressedBtn == HTCLOSE ? DFCS_PUSHED : 0 ) );
+	DrawFrameControl( dc, &b, DFC_CAPTION, DFCS_CAPTIONCLOSE | ( pressed == HTCLOSE ? DFCS_PUSHED : 0 ) );
 	ReleaseDC( wnd, dc );
+}
+
+static void PaintFrame95( HWND wnd )
+{
+	PaintFrame95Ex( wnd, g_active, g_pressedBtn, false );
 }
 
 static LRESULT HitTest95( HWND wnd, LPARAM lp )
@@ -1254,6 +1274,176 @@ static LRESULT HitTest95( HWND wnd, LPARAM lp )
 		return HTCAPTION;
 	}
 	return HTCLIENT;
+}
+
+/*
+===========================================================================
+Sleep after the bake
+
+A small Windows 95 style window: the bake is done, the computer goes to sleep in 30
+seconds. Cancel (also Esc, Enter or the close button) keeps it awake; Sleep now
+doesn't wait. It stays on top of everything, so it is seen even with the main
+window in the tray.
+===========================================================================
+*/
+static HWND g_sleepWnd, g_sleepText, g_sleepCount;
+static int g_sleepLeft;
+static bool g_sleepActive = true;
+static int g_sleepPressed;
+
+// puts the computer to sleep (the process needs the shutdown privilege for that)
+static void SleepNow()
+{
+	HANDLE token;
+	if ( OpenProcessToken( GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token ) ) {
+		TOKEN_PRIVILEGES tp = {};
+		tp.PrivilegeCount = 1;
+		tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+		if ( LookupPrivilegeValueA( NULL, SE_SHUTDOWN_NAME, &tp.Privileges[0].Luid ) )
+			AdjustTokenPrivileges( token, FALSE, &tp, 0, NULL, NULL );
+		CloseHandle( token );
+	}
+	// (sleep, not hibernate; wake-up events stay allowed)
+	SetSuspendState( FALSE, FALSE, FALSE );
+}
+
+static void UpdateSleepCount()
+{
+	char text[128];
+	snprintf( text, sizeof( text ), "Going to sleep in %d second%s...", g_sleepLeft, g_sleepLeft == 1 ? "" : "s" );
+	SetWindowTextA( g_sleepCount, text );
+}
+
+// closes the window; sleep = go to sleep now, otherwise it was cancelled
+static void EndSleepPopup( bool sleep )
+{
+	if ( !g_sleepWnd )
+		return;
+	KillTimer( g_sleepWnd, 1 );
+	DestroyWindow( g_sleepWnd );
+	g_sleepWnd = NULL;
+	if ( sleep ) {
+		SetWindowTextA( g_status, "Done. The computer went to sleep after the bake." );
+		SleepNow();
+	} else {
+		SetWindowTextA( g_status, "Done. Going to sleep was cancelled." );
+	}
+}
+
+static LRESULT CALLBACK SleepProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
+{
+	switch ( msg ) {
+	case WM_NCCALCSIZE: {
+		RECT *r = wp ? &( (NCCALCSIZE_PARAMS *)lp )->rgrc[0] : (RECT *)lp;
+		r->left += K_BORDER;
+		r->right -= K_BORDER;
+		r->top += K_BORDER + K_CAPTION + 1;
+		r->bottom -= K_BORDER;
+		return 0;
+	}
+	case WM_NCPAINT:
+		PaintFrame95Ex( wnd, g_sleepActive, g_sleepPressed, true );
+		return 0;
+	case WM_NCACTIVATE:
+		g_sleepActive = wp != 0;
+		PaintFrame95Ex( wnd, g_sleepActive, g_sleepPressed, true );
+		return TRUE;
+	case WM_NCHITTEST: {
+		RECT w;
+		GetWindowRect( wnd, &w );
+		POINT pt = { (short)LOWORD( lp ) - w.left, (short)HIWORD( lp ) - w.top };
+		RECT b = CaptionButton( wnd, HTCLOSE );
+		if ( PtInRect( &b, pt ) )
+			return HTCLOSE;
+		if ( pt.y < K_BORDER + K_CAPTION )
+			return HTCAPTION;		// (no resizing: it is a dialog)
+		return HTCLIENT;
+	}
+	case WM_NCLBUTTONDOWN:
+		if ( wp == HTCLOSE ) {
+			g_sleepPressed = HTCLOSE;
+			PaintFrame95Ex( wnd, g_sleepActive, g_sleepPressed, true );
+			return 0;
+		}
+		break;
+	case WM_NCMOUSELEAVE:
+	case WM_NCLBUTTONUP:
+		if ( g_sleepPressed ) {
+			g_sleepPressed = 0;
+			PaintFrame95Ex( wnd, g_sleepActive, 0, true );
+			if ( msg == WM_NCLBUTTONUP && wp == HTCLOSE )
+				EndSleepPopup( false );
+			return 0;
+		}
+		break;
+	case WM_NCRBUTTONUP:
+	case WM_NCLBUTTONDBLCLK:
+		return 0;		// no system menu, no maximising
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		HDC dc = BeginPaint( wnd, &ps );
+		DrawIconEx( dc, 14, 14, LoadIcon( NULL, IDI_WARNING ), 32, 32, 0, NULL, DI_NORMAL );
+		EndPaint( wnd, &ps );
+		return 0;
+	}
+	case WM_TIMER:
+		if ( --g_sleepLeft <= 0 )
+			EndSleepPopup( true );
+		else
+			UpdateSleepCount();
+		return 0;
+	case WM_COMMAND:
+		if ( LOWORD( wp ) == ID_SLEEP_NOW )
+			EndSleepPopup( true );
+		else if ( LOWORD( wp ) == IDCANCEL || LOWORD( wp ) == IDOK )
+			EndSleepPopup( false );		// (Enter presses the default button: Cancel)
+		return 0;
+	case WM_CLOSE:
+		EndSleepPopup( false );
+		return 0;
+	}
+	return DefWindowProcA( wnd, msg, wp, lp );
+}
+
+static void ShowSleepPopup()
+{
+	if ( g_sleepWnd )
+		return;
+	static bool registered;
+	HINSTANCE inst = GetModuleHandleA( NULL );
+	if ( !registered ) {
+		WNDCLASSA wc = {};
+		wc.lpfnWndProc = SleepProc;
+		wc.hInstance = inst;
+		wc.hCursor = LoadCursor( NULL, IDC_ARROW );
+		wc.hbrBackground = (HBRUSH)( COLOR_BTNFACE + 1 );
+		wc.lpszClassName = "DevoPrecompileSleep";
+		RegisterClassA( &wc );
+		registered = true;
+	}
+	// client 340 x 112, plus the Windows 95 frame
+	const int w = 340 + K_BORDER * 2, h = 112 + K_BORDER * 2 + K_CAPTION + 1;
+	g_sleepWnd = CreateWindowExA( WS_EX_TOPMOST | WS_EX_CONTROLPARENT, "DevoPrecompileSleep", "Precompile Shaders",
+		WS_POPUP | WS_CLIPCHILDREN, ( GetSystemMetrics( SM_CXSCREEN ) - w ) / 2, ( GetSystemMetrics( SM_CYSCREEN ) - h ) / 2,
+		w, h, NULL, NULL, inst, NULL );
+	auto make = [&]( const char *cls, const char *text, DWORD style, int id, int x, int y, int cw, int ch ) {
+		HWND c = CreateWindowExA( 0, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, cw, ch, g_sleepWnd, (HMENU)(INT_PTR)id, inst, NULL );
+		SendMessageA( c, WM_SETFONT, (WPARAM)g_font95, TRUE );
+		SetWindowTheme( c, L"", L"" );		// classic, whatever the system theme
+		return c;
+	};
+	g_sleepText = make( "STATIC", "The bake is finished. The computer will go to sleep in 30 seconds. Press Cancel to keep it awake.",
+		SS_LEFT, -1, 60, 14, 268, 40 );
+	g_sleepCount = make( "STATIC", "", SS_LEFT, -1, 60, 54, 268, 16 );
+	make( "BUTTON", "Sleep now", BS_PUSHBUTTON | WS_TABSTOP, ID_SLEEP_NOW, 92, 80, 75, 23 );
+	HWND cancel = make( "BUTTON", "Cancel", BS_DEFPUSHBUTTON | WS_TABSTOP, IDCANCEL, 175, 80, 75, 23 );
+	g_sleepLeft = 30;
+	UpdateSleepCount();
+	ShowWindow( g_sleepWnd, SW_SHOW );
+	SetForegroundWindow( g_sleepWnd );
+	SetFocus( cancel );
+	SetTimer( g_sleepWnd, 1, 1000, NULL );
+	MessageBeep( MB_ICONWARNING );
 }
 
 static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
@@ -1412,7 +1602,8 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			"or the column's title to tick the whole column. The ticks say what Bake, Fast bake, EQ bake and Delete work on." );
 		tip( g_all, "Ticks High spec and Low spec for every map (maps made for rend2 are left out)." );
 		tip( g_none, "Unticks everything." );
-		tip( g_settings, "Options: close to tray, so closing the window keeps it baking in the notification area." );
+		tip( g_settings, "Options: close to tray, so closing the window keeps it baking in the notification area; "
+			"go to sleep after the bake is finished." );
 		tip( g_delete, "Moves the ticked bakes to the Recycle Bin: High spec ticked deletes the high spec file, "
 			"Low spec the low spec file. Asks first." );
 		tip( g_fastbake, "Quick preview bake of the ticked maps to try changes out: few rays and bounces at a low "
@@ -1486,12 +1677,17 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			HMENU menu = CreatePopupMenu();
 			AppendMenuA( menu, MF_STRING | ( g_closeToTray ? MF_CHECKED : MF_UNCHECKED ), ID_SET_TRAY,
 				"Close to tray (closing the window keeps it running in the notification area)" );
+			AppendMenuA( menu, MF_STRING | ( g_sleepAfterBake ? MF_CHECKED : MF_UNCHECKED ), ID_SET_SLEEP,
+				"Go to sleep after the bake is finished" );
 			RECT r;
 			GetWindowRect( g_settings, &r );
 			const int pick = TrackPopupMenu( menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN, r.left, r.top, 0, wnd, NULL );
 			DestroyMenu( menu );
 			if ( pick == ID_SET_TRAY ) {
 				g_closeToTray = !g_closeToTray;
+				SaveSettings();
+			} else if ( pick == ID_SET_SLEEP ) {
+				g_sleepAfterBake = !g_sleepAfterBake;
 				SaveSettings();
 			}
 			return 0;
@@ -1639,6 +1835,9 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			g_tray.dwInfoFlags = NIIF_INFO;
 			Shell_NotifyIconA( NIM_MODIFY, &g_tray );
 		}
+		// go to sleep, after 30 seconds to cancel it (not after a bake that was stopped)
+		if ( g_sleepAfterBake && !g_cancel )
+			ShowSleepPopup();
 		return 0;
 	case WM_CLOSE:
 		if ( g_closeToTray && !g_quitting ) {
@@ -1717,6 +1916,9 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE, LPSTR, int show )
 
 	MSG m;
 	while ( GetMessageA( &m, NULL, 0, 0 ) > 0 ) {
+		// (the sleep countdown: Tab, Enter and Esc as in a dialog)
+		if ( g_sleepWnd && IsDialogMessageA( g_sleepWnd, &m ) )
+			continue;
 		TranslateMessage( &m );
 		DispatchMessageA( &m );
 	}
