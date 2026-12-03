@@ -3,7 +3,7 @@ DevoQ3Map2 is a map compiler for id Tech 3 games by **Devoted**. It's a fork of 
 
 DevoQ3Map2 tries to bring more shaders and global illumination into the game. It's aimed at Jedi Academy (`-game ja`) and the PBR renderer used by [DevoJK](https://github.com/Dadunito/DevoJK), and is meant to stay compatible with the other games the compiler already supports.
 
-> **Status:** early, work in progress. New shader and lighting features are listed in the [changelog](changelog.md) as they're added.
+> **Status:** 0.1.54, matching DevoJK 0.1.54 (bake format v53). Work in progress. New shader and lighting features are listed in the [changelog](changelog.md) as they're added.
 
 ## Goals
 * **More shaders:** support more shader keywords and surface options at compile time, so maps can use richer materials.

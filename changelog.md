@@ -1,7 +1,21 @@
-# DevoQ3Map2 (unreleased)
+# DevoQ3Map2 0.1.54
+
+Matches DevoJK 0.1.54 (bake format v53); its bakes load in the game as they are.
+
+* **Bake files** `maps/<map>_HI_GI.DAT` (high spec, `-live`) and `maps/<map>_LO_GI.DAT` (low spec) replace `.devogi`, with texture and shader hashes so the game can ask for a rebake when a texture pack changes them.
+* **Per-light occlusion masks:** every light source gets a baked mask channel (up to 15 channels in up to 4 RGBA layers, assigned by DSATUR graph colouring), so the game's live lights never shine through walls. Each texel keeps the masks of its 8 strongest light sources, with a smoothstep handover against the 9th.
+* **Low spec bake:** same bounce light, contact AO, exposure and tone mapping as high spec with every light source baked in; per-texel dominant light direction stored for normal and height map shading.
+* **High spec bake:** coloured light sources and fire baked with live specular on top; stores its own dominant light directions and no longer depends on the low spec bake.
+* **New light sources:** glowing strips and panels as rectangle lights, glowing effects and flares as lights, fire with a soft core, lamp models on the map (`misc_model_static`), `q3map_surfacelight` minimum strength; doors block light.
+* **Dirt mapping:** contact AO in the masks' alpha channel plus a wider, softer large-scale AO.
+* **Normal maps** shape the baked light; models with lightmaps lit per vertex as in the game; file names looked up ignoring case.
+* **`-fast`** (32 rays, 4 bounces, scale 4) for quick previews and **`-extreme`** (EQ) for final bakes.
+* **Precompile Shaders:** Bake, Fast bake, EQ bake and Delete buttons, High spec and Low spec ticks per map, progress bar, hover tips, close to tray, keeps the PC awake, optional sleep after the bake with a 30 second cancellable countdown, Windows 95 look.
+
+# DevoQ3Map2 beta 0.0.1
 
 * Forked from [id-tech-3-tools/map-compiler](https://github.com/id-tech-3-tools/map-compiler) 0.2.0 as DevoQ3Map2, aiming to bring more shaders and global illumination into the game. Everything below is the upstream history.
-* New `-devogi` stage: bakes DevoJK's DevoGI lighting (`maps/<name>.devogi`) for a finished BSP on the CPU, with the same code and settings as the game, so players don't have to wait for the bake on a map's first load. Reads maps from disk or from the game's pk3 files, and finds shaders and textures the same way the game does.
+* New `-devogi` stage: bakes DevoJK's DevoGI lighting for a finished BSP on the CPU, with the same code and settings as the game, so players don't have to wait for the bake on a map's first load. Reads maps from disk or from the game's pk3 files, and finds shaders and textures the same way the game does.
 
 # Version 0.2.0
 
