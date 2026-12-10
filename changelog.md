@@ -1,3 +1,13 @@
+# DevoQ3Map2 0.1.55
+
+Matches DevoJK 0.1.55 (bake format v55); bakes from 0.1.54 (v53) are rebuilt.
+
+* **Light floor:** worldspawn's `_minlight` is honoured as a soft fill of 0.7x its value where the bake's own light is 0, fading out as the light grows, so corridors no lamp reaches are dim instead of black.
+* **`-guesslights`** (Precompile: **Guess missing lights**, off by default): for maps made before DevoJK. Where the relit map comes out clearly darker than its original lightmaps (below 70% and at least 12 levels darker), because the original compile removed its light entities, the lamps are found where the grid's light directions cross, and at most 64 dim, very soft filler lights are added, 1 or 2 per room, never in the sun or under the sky.
+* **Island padding:** lightmap islands are padded by copying the nearest edge texel outwards over 8 passes (straight neighbours before diagonals) instead of averaging.
+* **Wall-foot leaks:** downsampled bounce and light-direction maps average only real texels; surfaces packed tight against another one move to a padded spot of their own; buried texels take their light from the nearest neighbour with a clear line of sight; texels hidden behind walls keep no more light than the room side; contact shadows padded within +-2 texels.
+* **Stable calibration:** lamp calibration samples are picked by a hash of world position instead of the texel index, so moving surfaces in the atlas no longer changes the brightness.
+
 # DevoQ3Map2 0.1.54
 
 Matches DevoJK 0.1.54 (bake format v53); its bakes load in the game as they are.
