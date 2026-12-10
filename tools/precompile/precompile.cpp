@@ -356,7 +356,7 @@ static std::string CompilerSettings( const std::map<std::string, std::string> &c
 
 enum {
 	ID_LIST = 100, ID_DELETE, ID_FASTBAKE, ID_EQBAKE, ID_PREBAKE, ID_EXIT, ID_ALL, ID_NONE, ID_STATUS, ID_SETTINGS,
-	ID_SET_TRAY, ID_TRAY_OPEN, ID_TRAY_EXIT, ID_PROGRESS, ID_SET_SLEEP, ID_SLEEP_NOW,
+	ID_SET_TRAY, ID_TRAY_OPEN, ID_TRAY_EXIT, ID_PROGRESS, ID_SET_SLEEP, ID_SLEEP_NOW, ID_GUESS,
 	WM_TRAY = WM_APP + 50,		// the tray icon was clicked (lParam = the mouse message)
 	WM_BAKE_ROW = WM_APP + 1,	// wParam = row, lParam = new status text (heap, freed by the UI)
 	WM_BAKE_LINE,				// lParam = the compiler's latest output line (heap)
@@ -367,7 +367,10 @@ enum {
 	WM_BAKE_PROGRESS,			// wParam = the whole prebake's progress, 0 .. 1000
 };
 
-static HWND g_wnd, g_list, g_delete, g_fastbake, g_eqbake, g_prebake, g_exit, g_all, g_none, g_status, g_settings, g_progress, g_tips;
+static HWND g_wnd, g_list, g_delete, g_fastbake, g_eqbake, g_prebake, g_exit, g_all, g_none, g_status, g_settings, g_progress, g_tips, g_guess;
+// "Guess missing lights": bake with -guesslights (old maps only). Starts unticked every time,
+// so a map lit for DevoJK never gets guessed lights by accident.
+static volatile bool g_guessLights;
 enum { BAKE_NORMAL, BAKE_EXTREME, BAKE_FAST };
 static int g_kind;			// the kind of bake that is running
 
@@ -509,7 +512,8 @@ static bool BakeOne( const MapEntry &m, bool live, const std::string &settings )
 		CreateDirectoryA( out.substr( 0, i ).c_str(), NULL );
 
 	std::string cmd = "\"" + g_compiler + "\" -game ja -fs_basepath \"" + g_game + "\" -fs_game EternalJK -devogi"
-		+ ( live ? " -live" : "" ) + settings + ( g_kind == BAKE_EXTREME ? " -extreme" : g_kind == BAKE_FAST ? " -fast" : "" ) + " -out \"" + out + "\" " + m.bsp;
+		+ ( live ? " -live" : "" ) + settings + ( g_kind == BAKE_EXTREME ? " -extreme" : g_kind == BAKE_FAST ? " -fast" : "" )
+		+ ( g_guessLights ? " -guesslights" : "" ) + " -out \"" + out + "\" " + m.bsp;
 
 	// the compiler's output comes back through a pipe, so the window can show its progress
 	SECURITY_ATTRIBUTES sa = { sizeof( sa ), NULL, TRUE };
@@ -702,6 +706,7 @@ static void SetBusy( bool busy )
 	EnableWindow( g_delete, !busy );
 	EnableWindow( g_all, !busy );
 	EnableWindow( g_none, !busy );
+	EnableWindow( g_guess, !busy );
 	SetWindowTextA( g_exit, busy ? "Stop" : "Exit" );
 }
 
@@ -1044,6 +1049,7 @@ static void Layout( int w, int h )
 	MoveWindow( g_progress, 10, h - 72, w - 20, 18, TRUE );
 	MoveWindow( g_all, 10, h - 44, 80, 30, TRUE );
 	MoveWindow( g_none, 95, h - 44, 80, 30, TRUE );
+	MoveWindow( g_guess, 185, h - 44, ( std::max )( 60, w - 630 - 195 ), 30, TRUE );
 	MoveWindow( g_settings, w - 630, h - 44, 95, 30, TRUE );
 	MoveWindow( g_delete, w - 525, h - 44, 95, 30, TRUE );
 	MoveWindow( g_fastbake, w - 420, h - 44, 95, 30, TRUE );
@@ -1572,6 +1578,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		SendMessageA( g_progress, PBM_SETRANGE32, 0, 1000 );
 		g_all = make( "BUTTON", "All", BS_PUSHBUTTON, ID_ALL );
 		g_none = make( "BUTTON", "None", BS_PUSHBUTTON, ID_NONE );
+		g_guess = make( "BUTTON", "Guess missing lights", BS_AUTOCHECKBOX, ID_GUESS );
 		g_settings = make( "BUTTON", "Settings", BS_PUSHBUTTON, ID_SETTINGS );
 		g_delete = make( "BUTTON", "Delete", BS_PUSHBUTTON, ID_DELETE );
 		g_fastbake = make( "BUTTON", "Fast bake", BS_PUSHBUTTON, ID_FASTBAKE );
@@ -1602,6 +1609,9 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			"or the column's title to tick the whole column. The ticks say what Bake, Fast bake, EQ bake and Delete work on." );
 		tip( g_all, "Ticks High spec and Low spec for every map (maps made for rend2 are left out)." );
 		tip( g_none, "Unticks everything." );
+		tip( g_guess, "Only for old maps, made before DevoJK: adds 1-2 big, dim filler lights per room where a map comes out "
+			"clearly darker than the original (light entities the original compile removed) - never out in the sun or "
+			"under the sky. Maps lit for DevoJK don't need it. Applies to Bake, Fast bake and EQ bake; unticked every time the program starts." );
 		tip( g_settings, "Options: close to tray, so closing the window keeps it baking in the notification area; "
 			"go to sleep after the bake is finished." );
 		tip( g_delete, "Moves the ticked bakes to the Recycle Bin: High spec ticked deletes the high spec file, "
@@ -1623,7 +1633,7 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 		return 0;
 	case WM_GETMINMAXINFO: {
 		MINMAXINFO *mm = (MINMAXINFO *)lp;
-		mm->ptMinTrackSize.x = 760;
+		mm->ptMinTrackSize.x = 840;
 		mm->ptMinTrackSize.y = 300;
 		// maximized: the work area of the window's screen, not over the taskbar
 		MONITORINFO mi = { sizeof( mi ) };
@@ -1637,6 +1647,9 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 	}
 	case WM_COMMAND:
 		switch ( LOWORD( wp ) ) {
+		case ID_GUESS:
+			g_guessLights = SendMessageA( g_guess, BM_GETCHECK, 0, 0 ) == BST_CHECKED;
+			return 0;
 		case ID_PREBAKE:
 			StartPrebake( BAKE_NORMAL );
 			return 0;

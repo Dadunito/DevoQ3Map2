@@ -430,6 +430,7 @@ int DevoGIMain( int argc, char **argv ){
 		else if ( !Q_stricmp( a, "-livesky" ) ) settings.liveSky = atof( next() );
 		else if ( !Q_stricmp( a, "-lampboost" ) ) settings.lampBoost = atof( next() );
 		else if ( !Q_stricmp( a, "-normalmaps" ) ) settings.normalMaps = atof( next() );
+		else if ( !Q_stricmp( a, "-guesslights" ) ) settings.guessLights = 1;
 		else if ( !Q_stricmp( a, "-live" ) ) settings.liveOnly = 1;
 		else if ( !Q_stricmp( a, "-sunbounceblur" ) ) settings.sunBounceBlur = atof( next() );
 		else if ( !Q_stricmp( a, "-aa" ) ) settings.aa = atof( next() );

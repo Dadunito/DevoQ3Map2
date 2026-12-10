@@ -409,6 +409,7 @@ void HelpDevoGI()
         {"-livebounces <N>", "Light bounces 1-32 of the live lighting layer: sky light and lamp bounce, no sun (r_devoGI_liveBounces, default 24)"},
         {"-lampboost <f>", "How much brighter than the original map the light sources are (default 1.5, 1 = the same); their reach grows with it. Match the game's r_devoGI_lampBoost"},
         {"-normalmaps <f>", "How strongly normal maps (.mtr normalMap, or a texture's _n / _nh twin) shape the baked light (default 1, 0 = not at all). Match the game's r_devoGI_normalMaps"},
+        {"-guesslights", "For maps made before DevoJK: adds 1-2 big, dim filler lights per room where the map came out clearly darker than the original (standing in for light entities the original compile removed; placed where the light grid's directions cross, never where the sun or the sky is seen). Baked only, with traced soft shadows. Off by default - maps lit for DevoJK don't need it"},
         {"-live", "Bake for live lighting (r_devoGI_live 1): only the live layer, lamps and probes; writes <map>_HI_GI.DAT"},
         {"-sunbounceblur <F>", "How wide the live layer's sun bounce is spread, in game units (default 160)"},
         {"-livesky <F>", "Sky light in the live lighting layer, times -sky (r_devoGI_liveSky, default 6)"},
