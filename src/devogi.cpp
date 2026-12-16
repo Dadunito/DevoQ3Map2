@@ -120,7 +120,8 @@ static void DevoGI_FreeFile( uint8_t *data ){
 
    - every shaders/*.shader file, sorted by name; when a .mtr file of the same
      name exists (PBR materials) it is read instead,
-   - a file with a broken shader (missing { or }) is left out completely,
+   - a file with a broken shader (missing {) is left out completely; one that only
+     ends too early gets its missing } added, as the original game reads such a file too,
    - the files are joined in reverse order, so the alphabetically LAST file
      comes first, and comments are stripped,
    - and the first definition of a name in that text wins.
@@ -172,8 +173,27 @@ static void DevoGI_SkipRestOfLine( const char **p ){
 	*p = s;
 }
 
-// the game's check that one bad file can't break all the others
-static bool DevoGI_ShaderFileIsValid( const char *text ){
+// skips a shader's body (its { already read); how many } are missing when the text ends
+// (R_SkipShaderBody)
+static int DevoGI_SkipShaderBody( const char **p ){
+	int depth = 1;
+	while ( depth > 0 && *p )
+	{
+		const char *token = DG_ParseToken( p, true );
+		if ( !token[ 0 ] ) {
+			break;
+		}
+		if ( token[ 1 ] == 0 ) {
+			depth += token[ 0 ] == '{' ? 1 : token[ 0 ] == '}' ? -1 : 0;
+		}
+	}
+	return depth;
+}
+
+// the game's check that one bad file can't break all the others; openBraces = how many }
+// are missing at the end of the file
+static bool DevoGI_ShaderFileIsValid( const char *text, int &openBraces ){
+	openBraces = 0;
 	const char *p = text;
 	while ( 1 )
 	{
@@ -189,8 +209,9 @@ static bool DevoGI_ShaderFileIsValid( const char *text ){
 		if ( token[ 0 ] != '{' || token[ 1 ] != 0 ) {
 			return false;	// missing opening brace
 		}
-		if ( !DevoGI_SkipBraced( &p, 1 ) ) {
-			return false;	// missing closing brace
+		openBraces = DevoGI_SkipShaderBody( &p );
+		if ( openBraces > 0 ) {
+			return true;	// the file ends inside this shader
 		}
 	}
 }
@@ -273,12 +294,17 @@ static void DevoGI_LoadShaderScripts( void ){
 		const int size = g_vfs.load( name, (void**) &buffer );
 		if ( size > 0 && buffer ) {
 			texts[ i ].assign( buffer, strnlen( buffer, size ) );
-			if ( !DevoGI_ShaderFileIsValid( texts[ i ].c_str() ) ) {
+			int openBraces = 0;
+			if ( !DevoGI_ShaderFileIsValid( texts[ i ].c_str(), openBraces ) ) {
 				Sys_FPrintf( SYS_WRN, "WARNING: DevoGI: %s has a broken shader, the game ignores it too\n", name.c_str() );
 				texts[ i ].clear();
 			}
 			else {
 				numUsed++;
+				// (on a line of their own: the file may end in a comment)
+				if ( openBraces > 0 ) {
+					texts[ i ] += "\n" + std::string( openBraces, '}' );
+				}
 			}
 		}
 		delete[] buffer;
