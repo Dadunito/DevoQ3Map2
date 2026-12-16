@@ -1,3 +1,13 @@
+# DevoQ3Map2 0.1.56
+
+Matches DevoJK 0.1.56 (bake format v56); bakes from 0.1.55 (v55) are rebuilt.
+
+* **Glow masks light the map:** glowing parts of a texture (door lights, status panels) give light from where they actually glow, in their own colour and size, faint ones included. `oneshotanimMap` stages are read too. Masks are shrunk to 128 pixels and their lit pixels (20% of the brightest) grouped into spots; when more than 60% of a mask is lit, or the stage moves, the whole surface glows as before. Above 1000 spots per map, dots of one colour in one plane share lights.
+* **Coloured light balance:** after the calibration, every coloured lamp looks at how much light of a like hue (the same up to 25 degrees apart, none from 50) falls where it shines, and is turned down or up towards a common level, between 0.15x and 1.6x. Faint lamps (door lights) are never turned up. The old calibration fitted brightness only, so red lamps standing in for removed white lights came out several times too strong.
+* **Contact shadows:** reach 56 to 30 units, 20% softer, 48 rays instead of 24, smoothed over neighbouring texels.
+* Each bounce uses its own random numbers.
+* **Shader files missing their last `}`** get it added, as the game reads them, instead of being left out (Tokyo's sky).
+
 # DevoQ3Map2 0.1.55
 
 Matches DevoJK 0.1.55 (bake format v55); bakes from 0.1.54 (v53) are rebuilt.
