@@ -15,6 +15,8 @@ DevoJK's renderer gives maps new, high resolution lighting (baked global illumin
 
 **Download:** Windows x64 builds are on the [releases page](https://github.com/Dadunito/DevoQ3Map2/releases/latest). Besides `mapcompiler.exe` they include **Precompile Shaders**, a small window that lists every map in the game's pk3 files and bakes the ticked ones for high spec, low spec or both, using the player's own settings.
 
+**Which bake?** If disk space and time allow it, use **EQ bake** (hours per map, 0.5 to 2 GB per file): it gives the best light. Otherwise use **Bake**, or let the game bake each map at normal quality on its first load. **Fast bake (`-fast`) is for testing only and looks very bad**; never ship it or play on it.
+
 The `-devogi` stage runs exactly the same bake (the same `devogi_core.cpp` file as the renderer) from the command line, without starting the game. It reads a finished BSP, does not change it, and writes the bake file. The BSP can be a file on disk or a map inside the game's pk3 files:
 
 ```

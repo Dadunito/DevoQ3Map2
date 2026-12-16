@@ -1,3 +1,7 @@
+# DevoQ3Map2, next version
+
+* **Precompile Shaders says clearly which bake to use:** EQ bake when disk space and time allow it, otherwise Bake (the game's own normal quality). **Fast bake** is for testing only and looks very bad: its tip says so, and it now asks before it starts.
+
 # DevoQ3Map2 0.1.56
 
 Matches DevoJK 0.1.56 (bake format v56); bakes from 0.1.55 (v55) are rebuilt.

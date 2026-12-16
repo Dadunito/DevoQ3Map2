@@ -10,10 +10,11 @@ game, so nobody has to sit through a bake while a map loads.
   - It lists every map it finds: inside the pk3 files in base/ and EternalJK/
     (the original game, and any map pack someone downloaded) and loose .bsp
     files in their maps/ folders.
-  - Tick High spec and/or Low spec for the maps you want and press Bake, or
-    EQ bake for extreme quality (hours per map: for maps you ship or put up for
-    download), or Fast bake for a quick preview to try changes out. The game uses
-    EQ and fast bakes whatever the player's quality settings.
+  - Tick High spec and/or Low spec for the maps you want and press EQ bake for
+    extreme quality (hours per map, big files: the best light, use it when disk
+    space and time allow it), or Bake for the game's own normal quality. Fast bake
+    is only for testing changes: it looks very bad, so it asks before it starts.
+    The game uses EQ and fast bakes whatever the player's quality settings.
     Delete moves the ticked bakes to the Recycle Bin.
     The maps are baked one after the other into EternalJK/maps/, with exactly
     the settings from EternalJK/eternaljk.cfg, so the game picks the files up
@@ -729,13 +730,22 @@ static void StartPrebake( int kind )
 		MessageBoxA( g_wnd, "Tick High spec or Low spec (or both) for the maps you want to bake first.", "Precompile Shaders", MB_OK | MB_ICONINFORMATION );
 		return;
 	}
+	// a fast bake looks very bad and stays until the map is baked again, so nobody should start one by mistake
+	if ( kind == BAKE_FAST ) {
+		const char *text = "Fast bake is for TESTING ONLY. It looks very bad: blotchy, noisy, blurry light.\n\n"
+			"The game keeps using it until you bake the map again with Bake or EQ bake.\n\n"
+			"To play, use EQ bake (best, if disk space and time allow it) or Bake (normal quality).\n\n"
+			"Fast bake anyway?";
+		if ( MessageBoxA( g_wnd, text, "Fast bake - testing only", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 ) != IDYES )
+			return;
+	}
 	if ( kind == BAKE_EXTREME ) {
 		std::string list;
 		for ( size_t k = 0; k < g_jobs.size() && k < 12; k++ )
 			list += "\n" + g_jobs[k].map.bsp + ( g_jobs[k].high && g_jobs[k].low ? "  (high + low)" : g_jobs[k].high ? "  (high)" : "  (low)" );
 		if ( g_jobs.size() > 12 )
 			list += "\n...";
-		const std::string text = "EQ bake: extreme quality, for maps you ship or put up for download.\n\n"
+		const std::string text = "EQ bake: extreme quality, the best light. Recommended whenever disk space and time allow it.\n\n"
 			"Four times the rays and the deepest bounces, at resolution scale 12 or more. "
 			"The game uses these bakes whatever the player's quality settings.\n\n"
 			"It takes hours - a map like ffa5 about 4 on a laptop. The computer stays awake meanwhile.\n" + list + "\n\nStart?";
@@ -1616,14 +1626,14 @@ static LRESULT CALLBACK WndProc( HWND wnd, UINT msg, WPARAM wp, LPARAM lp )
 			"go to sleep after the bake is finished." );
 		tip( g_delete, "Moves the ticked bakes to the Recycle Bin: High spec ticked deletes the high spec file, "
 			"Low spec the low spec file. Asks first." );
-		tip( g_fastbake, "Quick preview bake of the ticked maps to try changes out: few rays and bounces at a low "
-			"resolution - minutes instead of an hour, the light a bit noisier and softer. The game uses it whatever "
-			"your quality settings, until Bake or EQ bake replaces it." );
-		tip( g_eqbake, "Extreme quality bake of the ticked maps: four times the rays and the deepest bounces, "
-			"at resolution scale 12 or more. Takes hours - for maps you ship or put up for download. "
-			"The game uses these bakes whatever the player's quality settings." );
-		tip( g_prebake, "Bakes the ticked maps with your game settings (eternaljk.cfg), so they load with "
-			"their new lighting right away. The computer stays awake while it bakes." );
+		tip( g_fastbake, "FOR TESTING ONLY - NOT FOR PLAYING. Looks very bad: few rays and bounces at a low "
+			"resolution, so the light is blotchy, noisy and blurry. The game keeps using it whatever your quality "
+			"settings, until Bake or EQ bake replaces it. To play, use EQ bake, or Bake." );
+		tip( g_eqbake, "RECOMMENDED. Extreme quality bake of the ticked maps: the best light. Four times the rays "
+			"and the deepest bounces, at resolution scale 12 or more. Takes hours per map (leave it overnight) and "
+			"the files are big, 0.5 to 2 GB each. Use it whenever disk space and time allow it." );
+		tip( g_prebake, "Normal quality, the same as the game's own bake, with your game settings (eternaljk.cfg). "
+			"Use it when EQ bake takes too long or its files would be too big. The computer stays awake while it bakes." );
 		tip( g_exit, "Closes the program. While baking it is Stop: ends the bake that is running." );
 		tip( g_progress, "How far the whole bake is, over all the ticked maps." );
 		return 0;
